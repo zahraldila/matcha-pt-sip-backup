@@ -85,8 +85,7 @@
     </div>
 
     <!-- Navbar Component -->
-    @includeWhen(!($ownerPortal ?? false), 'components.navbar')
-    @includeWhen($ownerPortal ?? false, 'components.venue-owner-navbar')
+    @include('components.navbar')
 
     <!-- Global Network Quality & Offline Status Banner -->
     @include('components.network-status-banner')
@@ -97,14 +96,12 @@
     </main>
 
     <!-- Mobile Bottom Navigation Bar (Visible only on mobile/tablet) -->
-    @includeWhen(!($ownerPortal ?? false), 'components.mobile-bottom-nav')
+    @include('components.mobile-bottom-nav')
 
     <!-- Footer Component -->
-    @if(!($ownerPortal ?? false))
-        <div class="mb-20 md:mb-0">
-            @include('components.footer')
-        </div>
-    @endif
+    <div class="mb-20 md:mb-0">
+        @include('components.footer')
+    </div>
 
     <!-- Global Delete Confirmation Modal (Glassmorphic) -->
     @include('components.delete-confirm-modal')

@@ -6,11 +6,10 @@ use App\Http\Controllers\Dashboard\DashboardController;
 use App\Http\Controllers\Game\GameController;
 use App\Http\Controllers\Player\PlayerController;
 use App\Http\Controllers\Scoring\ScoringController;
+use App\Http\Controllers\Venue\BookingController;
 use App\Http\Controllers\Venue\CourtController;
-use App\Http\Controllers\Venue\CourtBookingController;
+use App\Http\Controllers\Venue\OwnerBookingController;
 use App\Http\Controllers\Venue\VenueController;
-use App\Http\Controllers\Venue\VenueFacilityController;
-use App\Http\Controllers\Venue\VenueOwnerDashboardController;
 use Illuminate\Support\Facades\Route;
 
 // Auth Routes (Login, Register, Logout)
@@ -27,6 +26,7 @@ Route::get('/.well-known/assetlinks.json', function () {
     if (file_exists($path)) {
         return response(file_get_contents($path), 200, ['Content-Type' => 'application/json']);
     }
+
     return response()->json([], 404);
 });
 Route::get('/.well-known/apple-app-site-association', function () {
@@ -34,6 +34,7 @@ Route::get('/.well-known/apple-app-site-association', function () {
     if (file_exists($path)) {
         return response(file_get_contents($path), 200, ['Content-Type' => 'application/json']);
     }
+
     return response()->json([], 404);
 });
 
@@ -89,17 +90,22 @@ Route::prefix('venues')->name('venues.')->group(function () {
     });
 });
 
-// Venue Owner Portal
-Route::prefix('owner')->name('owner.')->middleware('auth')->group(function () {
-    Route::get('/dashboard', [VenueOwnerDashboardController::class, 'index'])->name('dashboard');
-    Route::post('/venues/{venueId}/facilities', [VenueFacilityController::class, 'store'])->whereNumber('venueId')->name('facilities.store');
-    Route::put('/venues/{venueId}/facilities/{facilityId}', [VenueFacilityController::class, 'update'])->whereNumber(['venueId', 'facilityId'])->name('facilities.update');
-    Route::delete('/venues/{venueId}/facilities/{facilityId}', [VenueFacilityController::class, 'destroy'])->whereNumber(['venueId', 'facilityId'])->name('facilities.destroy');
-    Route::post('/courts/{courtId}/schedule', [VenueOwnerDashboardController::class, 'saveSchedule'])->whereNumber('courtId')->name('courts.schedule');
-    Route::post('/courts/{courtId}/blocks', [VenueOwnerDashboardController::class, 'blockSlot'])->whereNumber('courtId')->name('courts.blocks.store');
-    Route::delete('/courts/{courtId}/blocks/{blockId}', [VenueOwnerDashboardController::class, 'unblockSlot'])->whereNumber(['courtId', 'blockId'])->name('courts.blocks.destroy');
-    Route::post('/courts/{courtId}/bookings', [CourtBookingController::class, 'storeManual'])->whereNumber('courtId')->name('bookings.store');
-    Route::post('/bookings/{bookingId}/cancel', [CourtBookingController::class, 'cancel'])->whereNumber('bookingId')->name('bookings.cancel');
+// Booking Lapangan (User)
+Route::get('/courts/{courtId}/jadwal', [BookingController::class, 'schedule'])->whereNumber('courtId')->name('courts.schedule'); // JSON ketersediaan slot
+Route::prefix('bookings')->name('bookings.')->middleware('auth')->group(function () {
+    Route::get('/', [BookingController::class, 'index'])->name('index'); // Booking Saya
+    Route::post('/', [BookingController::class, 'store'])->name('store');
+    Route::post('/{id}/bayar', [BookingController::class, 'pay'])->whereNumber('id')->name('pay');
+    Route::post('/{id}/cancel', [BookingController::class, 'cancel'])->whereNumber('id')->name('cancel');
+    Route::post('/{id}/reschedule', [BookingController::class, 'reschedule'])->whereNumber('id')->name('reschedule');
+});
+
+// Dashboard Owner Venue (kalender booking, booking manual, blokir jadwal, laporan pendapatan)
+Route::prefix('owner')->name('owner.')->middleware(['auth', 'role:venue_owner'])->group(function () {
+    Route::get('/', [OwnerBookingController::class, 'dashboard'])->name('dashboard');
+    Route::post('/bookings', [OwnerBookingController::class, 'store'])->name('bookings.store');
+    Route::post('/bookings/{id}/cancel', [OwnerBookingController::class, 'cancel'])->whereNumber('id')->name('bookings.cancel');
+    Route::post('/bookings/{id}/pembayaran', [OwnerBookingController::class, 'payment'])->whereNumber('id')->name('bookings.payment');
 });
 
 // Live Match Scoring Console & Recap

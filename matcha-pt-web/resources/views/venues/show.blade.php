@@ -203,6 +203,11 @@
                     @endforelse
                 </div>
             </div>
+
+            @php $bookableCourts = collect($venue['courts'])->where('status', 'Available')->values(); @endphp
+            @if($bookableCourts->isNotEmpty())
+                @include('bookings.partials.booking-widget', ['courts' => $bookableCourts])
+            @endif
         </div>
 
         <!-- Sidebar: Hours & Availability Logic -->

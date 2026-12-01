@@ -141,6 +141,14 @@
                                     <i class="fa-solid fa-chart-line text-slate-400 text-xs"></i> Match Recap &amp; Statistik
                                 </a>
                             @endif
+                            @if(Auth::user()->role === 'venue_owner')
+                                <a href="{{ route('owner.dashboard') }}" class="flex items-center gap-2.5 px-3 py-2 rounded-xl text-[#063B00] bg-[#EBF8D8]/70 hover:bg-[#EBF8D8] font-semibold transition-colors">
+                                    <i class="fa-solid fa-calendar-days text-[#063B00] text-xs"></i> Dashboard Venue &amp; Booking
+                                </a>
+                            @endif
+                            <a href="{{ route('bookings.index') }}" class="flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 font-semibold transition-colors">
+                                <i class="fa-solid fa-ticket text-slate-400 text-xs"></i> Booking Saya
+                            </a>
                             <a href="{{ route('player.profile') }}" class="flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 font-semibold transition-colors">
                                 <i class="fa-solid {{ Auth::user()->isAdmin() ? 'fa-user-shield text-amber-500' : 'fa-id-card text-slate-400' }} text-xs"></i> {{ Auth::user()->isAdmin() ? 'Profil Administrator' : 'Profil & Status Host' }}
                             </a>
