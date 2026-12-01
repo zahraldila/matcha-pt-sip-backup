@@ -221,6 +221,11 @@ class CourtBookingTest extends TestCase
         $this->assertSame('aktif', $booking->fresh()->status);
     }
 
+    public function test_venue_owner_home_redirects_to_owner_dashboard(): void
+    {
+        $this->actingAs($this->owner)->get('/')->assertRedirect(route('owner.dashboard'));
+    }
+
     private function kegiatan(Booking $booking, array $extra = [])
     {
         return $this->post('/games/schedule', $extra + [
