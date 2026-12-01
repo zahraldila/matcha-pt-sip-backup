@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 
 class Booking extends Model
 {
-    protected $table = 'tb_booking';
+    protected $table = 'tb_reservasi';
 
     protected $primaryKey = 'booking_id';
 

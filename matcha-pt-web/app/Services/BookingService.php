@@ -66,7 +66,7 @@ class BookingService
 
     /**
      * Buat booking berisi beberapa slot dalam satu transaksi.
-     * Unique index tb_booking_slot_no_double menjamin tidak ada double booking walau dua request bersamaan.
+     * Unique index tb_reservasi_slot_no_double menjamin tidak ada double booking walau dua request bersamaan.
      */
     public function create(Court $court, string $date, array $hours, array $attrs): Booking
     {

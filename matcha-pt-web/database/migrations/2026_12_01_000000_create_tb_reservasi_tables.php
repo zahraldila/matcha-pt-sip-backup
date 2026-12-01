@@ -13,8 +13,8 @@ return new class extends Migration
      */
     public function up(): void
     {
-        if (! Schema::hasTable('tb_booking')) {
-            Schema::create('tb_booking', function (Blueprint $table) {
+        if (! Schema::hasTable('tb_reservasi')) {
+            Schema::create('tb_reservasi', function (Blueprint $table) {
                 $table->id('booking_id');
                 $table->string('kode_booking', 20)->unique();
                 $table->foreignId('court_id')->constrained('tb_court', 'court_id')->cascadeOnDelete();
@@ -33,10 +33,10 @@ return new class extends Migration
             });
         }
 
-        if (! Schema::hasTable('tb_booking_slot')) {
-            Schema::create('tb_booking_slot', function (Blueprint $table) {
+        if (! Schema::hasTable('tb_reservasi_slot')) {
+            Schema::create('tb_reservasi_slot', function (Blueprint $table) {
                 $table->id('booking_slot_id');
-                $table->foreignId('booking_id')->constrained('tb_booking', 'booking_id')->cascadeOnDelete();
+                $table->foreignId('booking_id')->constrained('tb_reservasi', 'booking_id')->cascadeOnDelete();
                 $table->unsignedBigInteger('court_id');
                 $table->date('tanggal');
                 $table->unsignedTinyInteger('jam_mulai'); // jam 0-23, durasi 1 jam
@@ -45,21 +45,21 @@ return new class extends Migration
                 // sehingga slot yang dibatalkan bisa dipesan lagi, tapi slot aktif tidak bisa ganda.
                 $table->boolean('aktif')->nullable()->default(true);
 
-                $table->unique(['court_id', 'tanggal', 'jam_mulai', 'aktif'], 'tb_booking_slot_no_double');
+                $table->unique(['court_id', 'tanggal', 'jam_mulai', 'aktif'], 'tb_reservasi_slot_no_double');
             });
         }
 
         // Supabase: tutup akses langsung via PostgREST (anon/authenticated). Laravel memakai role pemilik tabel,
         // yang tidak terkena RLS, dan otorisasi owner/user ditegakkan di controller.
         if (DB::getDriverName() === 'pgsql') {
-            DB::statement('ALTER TABLE tb_booking ENABLE ROW LEVEL SECURITY');
-            DB::statement('ALTER TABLE tb_booking_slot ENABLE ROW LEVEL SECURITY');
+            DB::statement('ALTER TABLE tb_reservasi ENABLE ROW LEVEL SECURITY');
+            DB::statement('ALTER TABLE tb_reservasi_slot ENABLE ROW LEVEL SECURITY');
         }
     }
 
     public function down(): void
     {
-        Schema::dropIfExists('tb_booking_slot');
-        Schema::dropIfExists('tb_booking');
+        Schema::dropIfExists('tb_reservasi_slot');
+        Schema::dropIfExists('tb_reservasi');
     }
 };

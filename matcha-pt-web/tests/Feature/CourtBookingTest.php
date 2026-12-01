@@ -64,7 +64,7 @@ class CourtBookingTest extends TestCase
             $t->decimal('harga_per_jam', 12, 2)->nullable();
             $t->timestamps();
         });
-        (require database_path('migrations/2026_12_01_000000_create_tb_booking_tables.php'))->up();
+        (require database_path('migrations/2026_12_01_000000_create_tb_reservasi_tables.php'))->up();
 
         $this->owner = User::create(['nama' => 'Anun', 'email' => 'owner@t.id', 'role' => 'venue_owner']);
         $this->player = User::create(['nama' => 'Kevin', 'email' => 'kevin@t.id', 'no_hp' => '0812']);
