@@ -5,9 +5,11 @@ namespace Tests\Feature;
 use App\Models\Booking;
 use App\Models\BookingSlot;
 use App\Models\Court;
+use App\Models\SessionModel;
 use App\Models\User;
 use App\Models\Venue;
 use App\Services\BookingService;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
@@ -64,7 +66,51 @@ class CourtBookingTest extends TestCase
             $t->decimal('harga_per_jam', 12, 2)->nullable();
             $t->timestamps();
         });
+        Schema::create('tb_session', function ($t) {
+            $t->id('session_id');
+            $t->unsignedBigInteger('host_user_id');
+            $t->unsignedBigInteger('sport_id');
+            $t->unsignedBigInteger('venue_id');
+            $t->string('nama_session');
+            $t->string('scoring_system');
+            $t->string('waktu_session')->nullable();
+            $t->dateTime('datetime');
+            $t->string('status_session');
+            $t->string('jumlah_pemain')->nullable();
+            $t->string('jenis_permainan');
+            $t->string('share_token')->nullable();
+            $t->string('active_round')->nullable();
+            $t->timestamps();
+        });
+        Schema::create('tb_session_court', function ($t) {
+            $t->unsignedBigInteger('session_id');
+            $t->unsignedBigInteger('court_id');
+        });
+        Schema::create('tb_player', function ($t) {
+            $t->id('player_id');
+            $t->unsignedBigInteger('user_id')->nullable();
+            $t->string('nama');
+            $t->string('gender')->nullable();
+            $t->string('level')->nullable();
+            $t->float('rating')->nullable();
+            $t->string('no_hp')->nullable();
+            $t->string('email')->nullable();
+            $t->timestamps();
+        });
+        Schema::create('tb_session_player', function ($t) {
+            $t->unsignedBigInteger('session_id');
+            $t->unsignedBigInteger('player_id');
+        });
+        Schema::create('tb_drawing', function ($t) {
+            $t->id('drawing_id');
+            $t->unsignedBigInteger('session_id');
+            $t->unsignedBigInteger('match_format_id');
+            $t->date('tanggal_drawing')->nullable();
+            $t->time('jam_drawing')->nullable();
+            $t->timestamps();
+        });
         (require database_path('migrations/2026_12_01_000000_create_tb_reservasi_tables.php'))->up();
+        (require database_path('migrations/2026_12_01_000001_add_booking_fields_to_tb_session.php'))->up();
 
         $this->owner = User::create(['nama' => 'Anun', 'email' => 'owner@t.id', 'role' => 'venue_owner']);
         $this->player = User::create(['nama' => 'Kevin', 'email' => 'kevin@t.id', 'no_hp' => '0812']);
@@ -173,5 +219,65 @@ class CourtBookingTest extends TestCase
         $this->actingAs($otherOwner)->post("/bookings/{$booking->booking_id}/cancel")->assertNotFound();
         $this->actingAs($this->player)->get('/owner')->assertForbidden();
         $this->assertSame('aktif', $booking->fresh()->status);
+    }
+
+    private function kegiatan(Booking $booking, array $extra = [])
+    {
+        return $this->post('/games/schedule', $extra + [
+            'booking_id' => $booking->booking_id,
+            'nama_session' => 'Mabar Pagi',
+            'jenis_kegiatan' => 'Sparring',
+            'sport_id' => DB::table('tb_sport')->value('sport_id'),
+            'jumlah_pemain' => 4,
+            'include_host_as_player' => '0',
+        ]);
+    }
+
+    public function test_host_creates_activity_from_booking_with_booking_time_and_court(): void
+    {
+        DB::table('tb_sport')->insert(['nama_sport' => 'Padel']);
+        $this->player->update(['is_host' => true]);
+        $this->book($this->player, [8, 9]);
+        $booking = Booking::sole();
+
+        $this->get('/bookings')->assertOk()->assertSee('Buat Kegiatan');
+
+        // Input venue/tanggal/jam dari form diabaikan; semuanya diambil dari booking.
+        $this->kegiatan($booking, ['tanggal' => today()->addDays(9)->toDateString(), 'jam' => '20:00', 'venue_id' => 999])
+            ->assertSessionHasNoErrors();
+
+        $session = SessionModel::sole();
+        $this->assertSame($booking->booking_id, (int) $session->booking_id);
+        $this->assertSame('Sparring', $session->jenis_kegiatan);
+        $this->assertSame("{$this->date} 08:00:00", $session->datetime->format('Y-m-d H:i:s'));
+        $this->assertSame('08:00 WIB (2 Jam)', $session->waktu_session);
+        $this->assertSame([$this->court->court_id], $session->courts()->pluck('tb_court.court_id')->map(fn ($id) => (int) $id)->all());
+        $this->assertSame(0, $session->players()->count()); // hanya penyelenggara
+
+        $this->kegiatan($booking)->assertSessionHasErrors('booking_id');
+        $this->get('/bookings')->assertSee('Lihat Kegiatan');
+
+        $other = User::create(['nama' => 'Devina', 'email' => 'dev@t.id', 'is_host' => true]);
+        $this->actingAs($other);
+        $this->kegiatan($booking)->assertSessionHasErrors('booking_id');
+        $this->assertSame(1, SessionModel::count());
+    }
+
+    public function test_booking_reschedule_and_cancel_update_the_activity(): void
+    {
+        DB::table('tb_sport')->insert(['nama_sport' => 'Padel']);
+        $this->player->update(['is_host' => true]);
+        $this->book($this->player, [8, 9]);
+        $booking = Booking::sole();
+        $this->kegiatan($booking, ['include_host_as_player' => '1'])->assertSessionHasNoErrors();
+        $this->assertSame(1, SessionModel::sole()->players()->count());
+
+        $this->post("/bookings/{$booking->booking_id}/reschedule", ['tanggal' => $this->date, 'jam' => [15, 16, 17]])->assertSessionHasNoErrors();
+        $session = SessionModel::sole();
+        $this->assertSame("{$this->date} 15:00:00", $session->datetime->format('Y-m-d H:i:s'));
+        $this->assertSame('15:00 WIB (3 Jam)', $session->waktu_session);
+
+        $this->post("/bookings/{$booking->booking_id}/cancel")->assertSessionHasNoErrors();
+        $this->assertSame('Cancelled', $session->fresh()->status_session);
     }
 }

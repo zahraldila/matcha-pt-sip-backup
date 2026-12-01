@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Booking;
 use App\Models\BookingSlot;
 use App\Models\Court;
+use App\Models\SessionModel;
 use App\Models\Venue;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
@@ -97,8 +98,18 @@ class BookingService
             $booking->slots()->delete();
             $this->insertSlots($booking, $date, $hours, $price);
             $booking->update(['tanggal' => $date, 'total_harga' => $price * count($hours)]);
+            $booking->load('slots');
 
-            return $booking->load('slots');
+            $session = $booking->session;
+            if ($session && ! $this->sessionClosed($session)) {
+                $time = $this->sessionTime($booking);
+                $session->update([
+                    'datetime' => "{$time['tanggal']} {$time['jam']}:00",
+                    'waktu_session' => "{$time['jam']} WIB ({$time['durasi']})",
+                ]);
+            }
+
+            return $booking;
         }));
     }
 
@@ -107,7 +118,34 @@ class BookingService
         DB::transaction(function () use ($booking) {
             $booking->slots()->update(['aktif' => null]);
             $booking->update(['status' => 'dibatalkan']);
+
+            $session = $booking->session;
+            if ($session && ! $this->sessionClosed($session)) {
+                $session->update(['status_session' => 'Cancelled']);
+            }
         });
+    }
+
+    /**
+     * Waktu kegiatan dari booking: mulai di slot pertama, selesai di akhir slot terakhir.
+     *
+     * @return array{tanggal:string,jam:string,durasi:string}
+     */
+    public function sessionTime(Booking $booking): array
+    {
+        $hours = $booking->hours();
+        $start = min($hours);
+
+        return [
+            'tanggal' => $booking->tanggal,
+            'jam' => sprintf('%02d:00', $start),
+            'durasi' => (max($hours) + 1 - $start).' Jam',
+        ];
+    }
+
+    private function sessionClosed(SessionModel $session): bool
+    {
+        return in_array(strtolower((string) $session->status_session), ['finished', 'completed', 'cancelled'], true);
     }
 
     /** Waktu mulai slot pertama booking. */

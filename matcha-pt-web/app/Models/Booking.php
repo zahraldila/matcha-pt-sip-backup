@@ -38,6 +38,12 @@ class Booking extends Model
         return $this->hasMany(BookingSlot::class, 'booking_id', 'booking_id')->orderBy('jam_mulai');
     }
 
+    /** Kegiatan (sesi mabar dll.) yang dibuat dari booking ini. */
+    public function session()
+    {
+        return $this->hasOne(SessionModel::class, 'booking_id', 'booking_id');
+    }
+
     /** Jam slot aktif, mis. [8, 9, 13]. */
     public function hours(): array
     {

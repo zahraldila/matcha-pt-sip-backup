@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Venue;
 use App\Http\Controllers\Controller;
 use App\Models\Booking;
 use App\Models\Court;
+use App\Models\Sport;
 use App\Services\BookingService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -61,7 +62,7 @@ class BookingController extends Controller
 
     public function index()
     {
-        $bookings = Booking::with(['court.venue', 'slots'])
+        $bookings = Booking::with(['court.venue', 'slots', 'session'])
             ->where('user_id', Auth::id())
             ->orderByDesc('tanggal')
             ->orderByDesc('booking_id')
@@ -69,6 +70,7 @@ class BookingController extends Controller
 
         return view('bookings.index', [
             'bookings' => $bookings,
+            'sports' => Sport::orderBy('nama_sport')->get(),
             'service' => $this->service,
         ]);
     }

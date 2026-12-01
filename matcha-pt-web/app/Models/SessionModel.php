@@ -10,6 +10,7 @@ class SessionModel extends Model
     use HasFactory;
 
     protected $table = 'tb_session';
+
     protected $primaryKey = 'session_id';
 
     protected $fillable = [
@@ -25,7 +26,16 @@ class SessionModel extends Model
         'jenis_permainan',
         'share_token',
         'active_round',
+        'booking_id',
+        'jenis_kegiatan',
     ];
+
+    public const JENIS_KEGIATAN = ['Mabar', 'Coaching', 'Latihan', 'Sparring', 'Lainnya'];
+
+    public function booking()
+    {
+        return $this->belongsTo(Booking::class, 'booking_id', 'booking_id');
+    }
 
     public function ensureShareToken(): string
     {

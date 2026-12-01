@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Game;
 
 use App\Http\Controllers\Controller;
+use App\Models\Booking;
 use App\Models\Court;
 use App\Models\Drawing;
 use App\Models\GameMatch;
@@ -12,6 +13,7 @@ use App\Models\Player;
 use App\Models\SessionModel;
 use App\Models\Sport;
 use App\Models\Venue;
+use App\Services\BookingService;
 use App\Services\Drawing\AmericanoService;
 use App\Services\Drawing\TeamAmericanoService;
 use App\Services\MatchaDummyDataService;
@@ -740,7 +742,35 @@ class GameController extends Controller
                 ->with('error', 'Akses ditolak: Silakan aktifkan Mode Host di halaman profil Anda terlebih dahulu.');
         }
 
+        // Kegiatan dari booking: venue, court, tanggal, jam & durasi diambil dari booking (bukan dari input form).
+        $booking = null;
+        if ($request->filled('booking_id')) {
+            $booking = Booking::with(['court', 'slots', 'session'])->find((int) $request->booking_id);
+            if (! $booking || (int) $booking->user_id !== (int) Auth::id() || $booking->status !== 'aktif') {
+                return back()->withInput()->withErrors(['booking_id' => 'Booking tidak ditemukan atau sudah dibatalkan.']);
+            }
+            if ($booking->session) {
+                return back()->withInput()->withErrors(['booking_id' => 'Booking ini sudah punya kegiatan.']);
+            }
+            if (app(BookingService::class)->startsAt($booking)->lte(now())) {
+                return back()->withInput()->withErrors(['booking_id' => 'Jadwal booking ini sudah lewat.']);
+            }
+
+            $time = app(BookingService::class)->sessionTime($booking);
+            $request->merge([
+                'venue_id' => $booking->court->venue_id,
+                'court_ids' => [$booking->court_id],
+                'court_id' => null,
+                'sport_id' => $booking->court->sport_id ?? $request->input('sport_id'),
+                'tanggal' => $time['tanggal'],
+                'jam' => $time['jam'],
+                'durasi' => $time['durasi'],
+            ]);
+        }
+
         $request->validate([
+            'booking_id' => 'nullable|integer',
+            'jenis_kegiatan' => ['nullable', Rule::in(SessionModel::JENIS_KEGIATAN)],
             'nama_session' => 'required|string|max:255',
             'sport_id' => 'required|integer|exists:tb_sport,sport_id',
             'format' => 'nullable|in:Americano,Team Americano',
@@ -852,7 +882,10 @@ class GameController extends Controller
                 'status_session' => 'Open',
                 'jumlah_pemain' => (string) $jumlahPemain,
                 'jenis_permainan' => $jenisPermainan,
-            ]);
+            ] + ($booking ? [
+                'booking_id' => $booking->booking_id,
+                'jenis_kegiatan' => $request->input('jenis_kegiatan', 'Mabar'),
+            ] : []));
 
             // 2. Attach courts (mendukung multi-court atau single-court)
             $courtIds = [];
@@ -901,6 +934,10 @@ class GameController extends Controller
             ]);
 
             DB::commit();
+
+            if ($booking) {
+                return redirect()->route('games.show', $session->session_id)->with('toast', 'Kegiatan berhasil dibuat dari booking kamu! 🎉');
+            }
 
             return redirect()->route('games.index')->with('toast', 'Sesi mabar baru berhasil dibuat dan dipublikasikan! 🎉');
         } catch (\Exception $e) {
@@ -1757,6 +1794,7 @@ class GameController extends Controller
                     'message' => $errorMsg,
                 ], 422);
             }
+
             return redirect()->back()->with('warning', $errorMsg);
         }
 
