@@ -105,7 +105,10 @@ Route::prefix('owner')->name('owner.')->middleware(['auth', 'role:venue_owner'])
     Route::get('/', [OwnerBookingController::class, 'dashboard'])->name('dashboard');
     Route::post('/bookings', [OwnerBookingController::class, 'store'])->name('bookings.store');
     Route::post('/bookings/{id}/cancel', [OwnerBookingController::class, 'cancel'])->whereNumber('id')->name('bookings.cancel');
+    Route::post('/bookings/{id}/reschedule', [OwnerBookingController::class, 'reschedule'])->whereNumber('id')->name('bookings.reschedule');
     Route::post('/bookings/{id}/pembayaran', [OwnerBookingController::class, 'payment'])->whereNumber('id')->name('bookings.payment');
+    Route::post('/courts/{id}/harga', [OwnerBookingController::class, 'updatePrice'])->whereNumber('id')->name('courts.price');
+    Route::post('/venues/{id}/jam', [OwnerBookingController::class, 'updateHours'])->whereNumber('id')->name('venues.hours');
 });
 
 // Live Match Scoring Console & Recap

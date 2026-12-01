@@ -2,298 +2,214 @@
 
 @section('content')
 @php
-    $jam = now()->hour;
-    $sapaan = $jam < 11 ? 'Selamat Pagi' : ($jam < 15 ? 'Selamat Siang' : ($jam < 18 ? 'Selamat Sore' : 'Selamat Malam'));
-    $rupiah = fn ($n) => 'Rp '.number_format($n, 0, ',', '.');
-    $query = fn (array $extra) => route('owner.dashboard', array_merge(['venue' => $venue?->venue_id, 'tanggal' => $tanggal, 'cabor' => $cabor], $extra));
+    $jamSekarang = now()->hour;
+    $sapaan = $jamSekarang < 11 ? 'Selamat Pagi' : ($jamSekarang < 15 ? 'Selamat Siang' : ($jamSekarang < 18 ? 'Selamat Sore' : 'Selamat Malam'));
+    $rupiah = fn ($n) => 'Rp '.number_format((int) $n, 0, ',', '.');
+    $tgl = fn ($d, $format = 'D, j M Y') => \Illuminate\Support\Carbon::parse($d)->locale('id')->translatedFormat($format);
+    $url = fn (array $extra = []) => route('owner.dashboard', array_merge(['venue' => $venue?->venue_id, 'tab' => $tab], $extra));
+    $bookingService = app(\App\Services\BookingService::class);
+    $detailOf = fn ($b) => [
+        'id' => $b->booking_id,
+        'kode' => $b->kode_booking,
+        'nama' => $b->tipe === 'blokir' ? 'Jadwal Diblokir' : ($b->nama_pemesan ?: ($b->user->nama ?? 'Pelanggan')),
+        'tipe' => $b->tipe,
+        'status' => $b->status,
+        'court' => $b->court?->nama_court,
+        'court_id' => $b->court_id,
+        'tanggal' => $b->tanggal,
+        'tanggal_label' => $tgl($b->tanggal, 'l, j M Y'),
+        'jam' => $b->hoursLabel(),
+        'hours' => $b->hours(),
+        'hp' => $b->no_hp ?: $b->user?->no_hp,
+        'email' => $b->user?->email,
+        'bayar' => $b->status_pembayaran,
+        'bayar_label' => $b->pembayaranLabel(),
+        'total' => $rupiah($b->total_harga),
+        'catatan' => $b->catatan,
+        'bisa_ubah' => $b->status === 'aktif' && $b->slots->isNotEmpty() && $bookingService->startsAt($b)->gt(now()),
+    ];
+    $bayarBadge = fn ($status) => match ($status) {
+        'lunas' => 'bg-emerald-50 text-emerald-700 border-emerald-200',
+        'menunggu_konfirmasi' => 'bg-amber-50 text-amber-700 border-amber-200',
+        default => 'bg-slate-100 text-slate-600 border-slate-200',
+    };
+    $tabs = [
+        'ringkasan' => ['Ringkasan', 'fa-table-cells-large'],
+        'kalender' => ['Kalender', 'fa-calendar-days'],
+        'booking' => ['Booking', 'fa-ticket'],
+        'lapangan' => ['Lapangan', 'fa-border-all'],
+        'pelanggan' => ['Pelanggan', 'fa-user-group'],
+        'pendapatan' => ['Pendapatan', 'fa-chart-column'],
+    ];
 @endphp
 <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
     @include('bookings.partials.flash')
 
+    <!-- Header -->
     <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-            <h1 class="text-3xl sm:text-4xl font-black text-[#050608] tracking-tight">{{ $sapaan }}, {{ Auth::user()->nama }}!</h1>
-            <p class="text-sm sm:text-base font-semibold text-slate-800 mt-1">Berikut ringkasan aktivitas venue kamu hari ini.</p>
+            <p class="text-xs font-bold uppercase tracking-widest text-[#063B00]/70">Dashboard Owner Venue</p>
+            <h1 class="text-2xl sm:text-3xl font-black text-[#050608] tracking-tight mt-1">{{ $sapaan }}, {{ Auth::user()->nama }}!</h1>
+            <p class="text-sm text-slate-500 mt-1">{{ now()->locale('id')->translatedFormat('l, j F Y') }}</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
             @if($venues->count() > 1)
-                <select onchange="location.href=this.value" class="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800">
-                    @foreach($venues as $v)
-                        <option value="{{ route('owner.dashboard', ['venue' => $v->venue_id, 'tanggal' => $tanggal]) }}" @selected($venue?->venue_id == $v->venue_id)>{{ $v->nama_venue }}</option>
-                    @endforeach
-                </select>
+                <label class="relative">
+                    <i class="fa-solid fa-location-dot absolute left-3 top-1/2 -translate-y-1/2 text-[11px] text-[#063B00]"></i>
+                    <select onchange="location.href=this.value" class="appearance-none rounded-xl border border-slate-200 bg-white pl-8 pr-8 py-2 text-xs font-bold text-slate-800 focus:border-[#063B00] focus:ring-[#063B00]">
+                        @foreach($venues as $v)
+                            <option value="{{ route('owner.dashboard', ['venue' => $v->venue_id, 'tab' => $tab]) }}" @selected($venue?->venue_id == $v->venue_id)>{{ $v->nama_venue }}</option>
+                        @endforeach
+                    </select>
+                    <i class="fa-solid fa-chevron-down absolute right-3 top-1/2 -translate-y-1/2 text-[9px] text-slate-400 pointer-events-none"></i>
+                </label>
+            @elseif($venue)
+                <span class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800">
+                    <i class="fa-solid fa-location-dot text-[11px] text-[#063B00]"></i> {{ $venue->nama_venue }}
+                </span>
             @endif
-            @if($venue)
-                <a href="{{ route('venues.show', $venue->venue_id) }}" class="px-3.5 py-2 rounded-xl border border-[#063B00]/25 bg-[#EBF8D8] text-[#063B00] font-bold text-xs hover:bg-[#A8E63A]/30">
-                    <i class="fa-solid fa-gear text-[10px]"></i> Kelola Venue, Court &amp; Harga
-                </a>
-            @endif
-            <a href="{{ route('venues.create') }}" class="px-3.5 py-2 rounded-xl bg-[#063B00] hover:bg-[#042a00] text-white font-bold text-xs">
-                <i class="fa-solid fa-plus text-[10px]"></i> Tambah Venue
+            <a href="{{ route('venues.create') }}" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#063B00] hover:bg-[#042a00] text-white font-bold text-xs transition-colors">
+                <i class="fa-solid fa-plus text-[10px] text-[#A8E63A]"></i> Tambah Venue
             </a>
         </div>
     </div>
 
     @if(! $venue)
-        <div class="text-center py-12 text-slate-500 text-sm bg-slate-50 rounded-xl border border-dashed border-slate-200">
-            Kamu belum memiliki venue. <a href="{{ route('venues.create') }}" class="text-[#063B00] font-bold">Tambah venue pertama</a>.
+        <div class="clean-card rounded-2xl text-center py-14 px-6">
+            <div class="w-14 h-14 mx-auto rounded-2xl bg-[#EBF8D8] text-[#063B00] flex items-center justify-center text-xl"><i class="fa-solid fa-store"></i></div>
+            <h2 class="mt-4 text-lg font-black text-[#050608]">Belum ada venue</h2>
+            <p class="text-sm text-slate-500 mt-1">Tambahkan venue pertama untuk mulai menerima booking.</p>
+            <a href="{{ route('venues.create') }}" class="inline-flex mt-5 px-5 py-2.5 rounded-xl bg-[#063B00] text-white text-sm font-bold hover:bg-[#042a00]">Tambah Venue</a>
         </div>
     @else
-        <!-- Ringkasan -->
-        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            @foreach([
-                ['Booking pada tanggal ini', $ringkasan['booking_hari_ini'], 'fa-calendar-day'],
-                ['Menunggu konfirmasi bayar', $ringkasan['menunggu_konfirmasi'], 'fa-hourglass-half'],
-                ['Booking bulan ini', $ringkasan['booking_bulan_ini'], 'fa-ticket'],
-                ['Pendapatan lunas bulan ini', $rupiah($ringkasan['pendapatan_bulan_ini']), 'fa-sack-dollar'],
-            ] as [$label, $value, $icon])
-                <div class="clean-card rounded-xl p-4">
-                    <p class="text-[11px] text-slate-500 font-semibold"><i class="fa-solid {{ $icon }} text-[#063B00] mr-1"></i>{{ $label }}</p>
-                    <p class="text-xl font-black text-[#050608] mt-1">{{ $value }}</p>
-                </div>
+        <!-- Navigasi tab -->
+        <nav class="grid grid-cols-3 sm:grid-cols-6 gap-2 sm:gap-3" aria-label="Menu dashboard owner">
+            @foreach($tabs as $key => [$label, $icon])
+                @php $active = $tab === $key; @endphp
+                <a href="{{ route('owner.dashboard', ['venue' => $venue->venue_id, 'tab' => $key]) }}" @if($active) aria-current="page" @endif
+                   class="relative overflow-hidden rounded-2xl border px-2 py-3.5 flex flex-col items-center gap-2 text-center transition-all
+                          {{ $active ? 'bg-linear-to-br from-[#063B00] to-[#0d5c05] border-[#063B00] text-white shadow-md' : 'bg-white border-slate-200 text-slate-700 hover:border-[#063B00]/40 hover:shadow-sm' }}">
+                    @if($active)
+                        <span class="absolute -right-6 -bottom-6 w-16 h-16 rotate-45 border-2 border-[#A8E63A]/20 rounded-xl"></span>
+                    @endif
+                    <span class="w-9 h-9 rounded-xl flex items-center justify-center text-sm {{ $active ? 'bg-[#A8E63A] text-[#063B00]' : 'bg-[#EBF8D8] text-[#063B00]' }}">
+                        <i class="fa-solid {{ $icon }}"></i>
+                    </span>
+                    <span class="text-xs font-bold">{{ $label }}</span>
+                </a>
             @endforeach
-        </div>
+        </nav>
 
-        <!-- Pilih tanggal & cabor -->
-        <div class="clean-card rounded-2xl p-3 sm:p-4 shadow-sm flex flex-col lg:flex-row lg:items-center gap-3">
-            <div class="flex items-center gap-2 overflow-x-auto pb-1">
-                @foreach($days as $d)
-                    @php $active = $d->toDateString() === $tanggal; @endphp
-                    <a href="{{ $query(['tanggal' => $d->toDateString()]) }}"
-                       class="shrink-0 w-[68px] text-center rounded-xl border py-2.5 transition-all {{ $active ? 'bg-[#063B00] border-[#063B00] text-white' : 'border-slate-200 text-slate-500 hover:border-[#063B00]/40' }}">
-                        <span class="block text-[11px] {{ $active ? 'font-semibold' : '' }}">{{ $d->locale('id')->translatedFormat('D') }}</span>
-                        <span class="block text-sm {{ $active ? 'font-black' : '' }}">{{ $d->locale('id')->translatedFormat('j M') }}</span>
-                    </a>
-                @endforeach
-                <span class="hidden lg:block w-px self-stretch bg-slate-200 mx-1"></span>
-                <label class="shrink-0 relative w-11 h-11 rounded-xl border border-slate-200 flex items-center justify-center text-slate-500 hover:border-[#063B00]/40 cursor-pointer" title="Pilih tanggal lain">
-                    <i class="fa-regular fa-calendar-days text-lg"></i>
-                    <input type="date" value="{{ $tanggal }}" class="absolute inset-0 opacity-0 cursor-pointer"
-                           onchange="location.href='{{ $query(['tanggal' => '__D__']) }}'.replace('__D__', this.value)">
-                </label>
-            </div>
-            <div class="lg:ml-auto flex items-center gap-2">
-                @if(! $selectedDate->between(today(), today()->addDays(6)))
-                    <span class="text-xs font-bold text-[#063B00]">{{ $selectedDate->locale('id')->translatedFormat('l, j M Y') }}</span>
-                @endif
-                <select onchange="location.href=this.value" class="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800">
-                    @foreach(['all' => 'Semua Cabor', 'Padel' => 'Padel', 'Tennis' => 'Tenis'] as $val => $lbl)
-                        <option value="{{ $query(['cabor' => $val]) }}" @selected(strcasecmp($cabor, $val) === 0)>{{ $lbl }}</option>
-                    @endforeach
-                </select>
-            </div>
-        </div>
-
-        <!-- Kartu court -->
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-            @forelse($courts as $item)
-                @php $c = $item['court']; @endphp
-                <div class="clean-card rounded-2xl p-5 shadow-sm flex flex-col">
-                    <img src="{{ $c->image_url ?: $venue->main_photo }}" alt="{{ $c->nama_court }}" class="w-full aspect-[16/9] object-cover rounded-2xl shadow-md">
-                    <div class="mt-4 space-y-1.5 text-sm text-slate-600 flex-1">
-                        <h3 class="text-lg font-semibold text-[#050608]">{{ $c->nama_court }}</h3>
-                        <p class="text-slate-500">{{ $c->tipe_court ?: 'Tipe court belum diatur' }} @if($venue->jenis_permukaan) • {{ $venue->jenis_permukaan }} @endif</p>
-                        <p><i class="fa-solid fa-table-tennis-paddle-ball w-5 text-slate-400"></i> {{ $c->sport?->nama_sport ?? '-' }}</p>
-                        <p><i class="fa-solid fa-tag w-5 text-slate-400"></i> {{ $rupiah($c->harga_per_jam ?? 0) }}/jam</p>
-                        <p><i class="fa-solid fa-circle-info w-5 text-slate-400"></i> {{ $c->status_ketersediaan ?? 'Available' }}
-                            @if($pendapatanPerCourt->has($c->court_id))
-                                <span class="text-slate-400">•</span> Pendapatan bulan ini <strong class="text-[#063B00]">{{ $rupiah($pendapatanPerCourt[$c->court_id]->total) }}</strong>
-                            @endif
-                        </p>
-                    </div>
-                    <div class="flex justify-end mt-4">
-                        <button type="button" data-toggle-schedule="{{ $c->court_id }}" onclick="toggleSchedule({{ $c->court_id }})"
-                                class="inline-flex items-center gap-3 px-6 py-2.5 rounded-xl bg-[#063B00] hover:bg-[#042a00] text-white text-sm font-semibold cursor-pointer">
-                            <span>Lihat Jadwal</span> <i class="fa-solid fa-chevron-down text-xs"></i>
-                        </button>
-                    </div>
-                </div>
-            @empty
-                <div class="md:col-span-2 text-center py-10 text-slate-400 text-xs bg-slate-50 rounded-xl border border-dashed border-slate-200">
-                    Belum ada court untuk filter ini.
-                    <a href="{{ route('venues.courts.create', $venue->venue_id) }}" class="text-[#063B00] font-bold">Tambah court</a>.
-                </div>
-            @endforelse
-        </div>
-
-        <!-- Panel jadwal per court -->
-        @foreach($courts as $item)
-            @php $c = $item['court']; @endphp
-            <div id="schedule-{{ $c->court_id }}" data-schedule-panel class="clean-card rounded-2xl p-5 sm:p-6 shadow-md space-y-4" style="display:none">
-                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <h3 class="text-lg font-medium text-[#050608]">Jadwal {{ $c->nama_court }} • {{ $selectedDate->locale('id')->translatedFormat('l, j M') }}</h3>
-                    <div class="flex items-center gap-4 text-sm text-slate-600">
-                        <span class="inline-flex items-center gap-1.5"><span class="w-4 h-4 rounded bg-[#B9E86F] border border-[#063B00]"></span>Tersedia</span>
-                        <span class="inline-flex items-center gap-1.5"><span class="w-4 h-4 rounded bg-slate-500"></span>Terisi</span>
-                        <span class="inline-flex items-center gap-1.5"><span class="w-4 h-4 rounded bg-rose-200 border border-rose-400"></span>Diblokir</span>
-                    </div>
-                </div>
-
-                <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-5">
-                    @foreach($item['jadwal'] as $s)
-                        @php $b = $s['booking']; @endphp
-                        @if($b)
-                            @php
-                                $detail = [
-                                "id" => $b->booking_id,
-                                "kode" => $b->kode_booking,
-                                "nama" => $b->nama_pemesan ?: ($b->user->nama ?? "Pelanggan"),
-                                "tipe" => $b->tipe,
-                                "court" => $c->nama_court,
-                                "jam" => $b->hoursLabel(),
-                                "hp" => $b->no_hp ?: ($b->user->no_hp ?? null),
-                                "bayar" => $b->status_pembayaran,
-                                "bayar_label" => $b->pembayaranLabel(),
-                                "total" => $rupiah($b->total_harga),
-                                "catatan" => $b->catatan,
-                            ];
-                            @endphp
-                            <button type="button" onclick='openBookingDetail(@json($detail))'
-                                    class="rounded-xl px-2 py-3 text-center cursor-pointer transition-all hover:ring-4 hover:ring-[#A8E63A] {{ $s['status'] === 'blokir' ? 'bg-rose-100 border border-rose-300 text-rose-700' : 'bg-slate-300 text-slate-600' }}">
-                                <span class="block text-base sm:text-lg font-medium">{{ $s['label'] }}</span>
-                                <span class="block text-xs truncate">{{ $s['status'] === 'blokir' ? 'Diblokir' : ($b->nama_pemesan ?: 'Pelanggan') }}</span>
-                            </button>
-                        @elseif($s['status'] === 'lewat')
-                            <div class="rounded-xl px-2 py-3 text-center bg-slate-100 text-slate-400">
-                                <span class="block text-base sm:text-lg font-medium">{{ $s['label'] }}</span>
-                                <span class="block text-xs">Lewat</span>
-                            </div>
-                        @else
-                            <button type="button" data-free-slot="{{ $c->court_id }}" data-jam="{{ $s['jam'] }}" onclick="toggleFreeSlot(this)"
-                                    class="rounded-xl px-2 py-3 text-center border border-[#063B00] bg-[#B9E86F] text-[#050608] cursor-pointer transition-all">
-                                <span class="block text-base sm:text-lg font-semibold">{{ $s['label'] }}</span>
-                                <span class="block text-xs font-medium" data-label>Tersedia</span>
-                            </button>
-                        @endif
-                    @endforeach
-                </div>
-
-                <!-- Form booking manual / blokir untuk slot kosong yang dipilih -->
-                <form method="POST" action="{{ route('owner.bookings.store') }}" id="manual-{{ $c->court_id }}" style="display:none"
-                      class="rounded-xl border border-[#063B00]/20 bg-[#EBF8D8]/50 p-4 space-y-3 text-xs">
-                    @csrf
-                    <input type="hidden" name="court_id" value="{{ $c->court_id }}">
-                    <input type="hidden" name="tanggal" value="{{ $tanggal }}">
-                    <div data-hidden-jam></div>
-                    <p class="font-bold text-slate-800" data-selected-info></p>
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <input type="text" name="nama_pemesan" maxlength="100" placeholder="Nama pelanggan" class="rounded-xl border border-slate-200 bg-white px-3 py-2">
-                        <input type="text" name="no_hp" maxlength="30" placeholder="No. WhatsApp (opsional)" class="rounded-xl border border-slate-200 bg-white px-3 py-2">
-                        <select name="status_pembayaran" class="rounded-xl border border-slate-200 bg-white px-3 py-2">
-                            <option value="belum_bayar">Belum Bayar</option>
-                            <option value="lunas">Lunas</option>
-                        </select>
-                    </div>
-                    <div class="flex flex-wrap gap-2 justify-end">
-                        <button type="submit" name="tipe" value="blokir" class="px-4 py-2 rounded-xl border border-rose-500 text-rose-600 font-bold hover:bg-rose-50 cursor-pointer">Blokir Jadwal</button>
-                        <button type="submit" name="tipe" value="manual" class="px-4 py-2 rounded-xl bg-[#063B00] hover:bg-[#042a00] text-white font-bold cursor-pointer">Tambah Booking Manual</button>
-                    </div>
-                </form>
-            </div>
-        @endforeach
-
-        <!-- Perubahan terbaru -->
-        <div class="clean-card rounded-xl p-5 space-y-3">
-            <h3 class="text-sm font-bold text-slate-900">Aktivitas Booking Terbaru</h3>
-            @forelse($perubahanTerbaru as $b)
-                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs border-b border-slate-100 last:border-0 pb-2">
-                    <span class="text-slate-700">
-                        <strong>{{ $b->nama_pemesan ?: 'Pelanggan' }}</strong> • {{ $b->court?->nama_court }} •
-                        {{ \Illuminate\Support\Carbon::parse($b->tanggal)->locale('id')->translatedFormat('j M') }} {{ $b->hoursLabel() }}
-                    </span>
-                    <span class="text-slate-500">
-                        {{ $b->status === 'dibatalkan' ? 'Dibatalkan' : $b->pembayaranLabel() }} • {{ $b->updated_at?->locale('id')->diffForHumans() }}
-                    </span>
-                </div>
-            @empty
-                <p class="text-xs text-slate-400">Belum ada aktivitas booking.</p>
-            @endforelse
-        </div>
+        @include('owner.tabs.'.$tab)
     @endif
 </div>
 
-<!-- Detail booking (popover) -->
-<div id="bookingDetail" class="fixed inset-0 items-center justify-center p-4 bg-slate-900/40" style="display:none; z-index: 99999;" onclick="if(event.target === this) this.style.display='none'">
-    <div class="w-full max-w-sm bg-white rounded-2xl shadow-xl p-5 space-y-3 text-sm">
-        <div class="flex items-start justify-between gap-2">
-            <div>
-                <h4 class="text-lg font-semibold text-[#050608]" data-d="nama"></h4>
-                <p class="text-[10px] font-extrabold tracking-widest text-slate-400" data-d="kode"></p>
+@if($venue)
+    <!-- Detail booking -->
+    <div id="bookingDetail" class="fixed inset-0 items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs" style="display:none; z-index: 99999;" onclick="if(event.target === this) this.style.display='none'">
+        <div class="w-full max-w-md bg-white rounded-2xl shadow-xl overflow-hidden text-sm" role="dialog" aria-modal="true">
+            <div class="bg-linear-to-br from-[#063B00] to-[#0d5c05] px-5 py-4 text-white flex items-start justify-between gap-3">
+                <div>
+                    <p class="text-[10px] font-extrabold tracking-widest text-[#A8E63A]" data-d="kode"></p>
+                    <h4 class="text-lg font-black mt-0.5" data-d="nama"></h4>
+                </div>
+                <button type="button" onclick="document.getElementById('bookingDetail').style.display='none'" class="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-xs cursor-pointer" aria-label="Tutup"><i class="fa-solid fa-xmark"></i></button>
             </div>
-            <span class="text-[11px] px-2.5 py-0.5 rounded-full bg-[#EBF8D8] text-[#063B00] font-bold" data-d="badge"></span>
-        </div>
-        <p class="text-slate-600"><span data-d="court"></span> • <span data-d="jam"></span></p>
-        <p class="text-slate-600" data-d="info"></p>
-        <p class="text-slate-500 text-xs" data-d="catatan"></p>
-        <div class="flex flex-wrap gap-2 pt-1">
-            <a target="_blank" rel="noopener" data-d="wa" class="flex-1 text-center px-3 py-1.5 rounded-lg border border-[#063B00] text-[#063B00] font-semibold hover:bg-[#EBF8D8]">WhatsApp</a>
-            <form method="POST" data-d="payForm" class="flex-1">
-                @csrf
-                <input type="hidden" name="status_pembayaran">
-                <button class="w-full px-3 py-1.5 rounded-lg bg-[#063B00] text-white font-semibold hover:bg-[#042a00] cursor-pointer" data-d="payBtn"></button>
-            </form>
-            <form method="POST" data-d="cancelForm" class="flex-1" onsubmit="return confirm('Yakin membatalkan? Slot akan dibuka kembali untuk pemain lain.')">
-                @csrf
-                <button class="w-full px-3 py-1.5 rounded-lg border border-rose-500 text-rose-600 font-semibold hover:bg-rose-50 cursor-pointer" data-d="cancelBtn"></button>
-            </form>
+            <div class="p-5 space-y-4">
+                <div class="flex flex-wrap gap-1.5">
+                    <span class="text-[11px] px-2.5 py-0.5 rounded-full border font-bold" data-d="badge"></span>
+                    <span class="text-[11px] px-2.5 py-0.5 rounded-full border font-bold" data-d="bayarBadge"></span>
+                </div>
+                <dl class="grid grid-cols-2 gap-x-4 gap-y-3 text-xs">
+                    <div><dt class="text-slate-400 font-semibold">Lapangan</dt><dd class="font-bold text-slate-800" data-d="court"></dd></div>
+                    <div><dt class="text-slate-400 font-semibold">Tanggal</dt><dd class="font-bold text-slate-800" data-d="tanggal"></dd></div>
+                    <div><dt class="text-slate-400 font-semibold">Jam</dt><dd class="font-bold text-slate-800" data-d="jam"></dd></div>
+                    <div data-d="totalBox"><dt class="text-slate-400 font-semibold">Total</dt><dd class="font-bold text-slate-800" data-d="total"></dd></div>
+                    <div data-d="hpBox"><dt class="text-slate-400 font-semibold">No. HP</dt><dd class="font-bold text-slate-800" data-d="hp"></dd></div>
+                    <div data-d="emailBox"><dt class="text-slate-400 font-semibold">Email</dt><dd class="font-bold text-slate-800 break-all" data-d="email"></dd></div>
+                </dl>
+                <p class="text-xs text-slate-500 bg-slate-50 rounded-xl px-3 py-2" data-d="catatan"></p>
+                <div class="grid grid-cols-2 gap-2 text-xs">
+                    <a target="_blank" rel="noopener" data-d="wa" class="text-center px-3 py-2 rounded-xl border border-[#063B00] text-[#063B00] font-bold hover:bg-[#EBF8D8]"><i class="fa-brands fa-whatsapp"></i> WhatsApp</a>
+                    <form method="POST" data-d="payForm">
+                        @csrf
+                        <input type="hidden" name="status_pembayaran">
+                        <button class="w-full px-3 py-2 rounded-xl bg-[#063B00] text-white font-bold hover:bg-[#042a00] cursor-pointer" data-d="payBtn"></button>
+                    </form>
+                    <button type="button" data-d="rescheduleBtn" class="px-3 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer"><i class="fa-regular fa-calendar"></i> Ubah Jadwal</button>
+                    <form method="POST" data-d="cancelForm" onsubmit="return confirm('Yakin? Slot akan dibuka kembali untuk pemain lain.')">
+                        @csrf
+                        <button class="w-full px-3 py-2 rounded-xl border border-rose-300 text-rose-600 font-bold hover:bg-rose-50 cursor-pointer" data-d="cancelBtn"></button>
+                    </form>
+                </div>
+            </div>
         </div>
     </div>
-</div>
 
-@push('scripts')
-<script>
-    function toggleSchedule(courtId) {
-        document.querySelectorAll('[data-schedule-panel]').forEach(p => {
-            const show = p.id === `schedule-${courtId}` && p.style.display === 'none';
-            p.style.display = show ? '' : 'none';
-            const btn = document.querySelector(`[data-toggle-schedule="${p.id.replace('schedule-', '')}"]`);
-            btn.querySelector('span').textContent = show ? 'Sembunyikan Jadwal' : 'Lihat Jadwal';
-            btn.querySelector('i').className = `fa-solid ${show ? 'fa-chevron-up' : 'fa-chevron-down'} text-xs`;
-            if (show) p.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        });
-    }
+    <!-- Ubah jadwal (pakai pemilih slot yang sama dengan sisi pemain) -->
+    <div id="rescheduleModal" class="fixed inset-0 items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs overflow-y-auto" style="display:none; z-index: 99999;" onclick="if(event.target === this) this.style.display='none'">
+        <div class="w-full max-w-2xl relative">
+            <button type="button" onclick="document.getElementById('rescheduleModal').style.display='none'" class="absolute top-4 right-4 z-10 w-7 h-7 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center text-xs cursor-pointer" aria-label="Tutup"><i class="fa-solid fa-xmark"></i></button>
+            <div class="bg-white rounded-xl">
+                @include('bookings.partials.booking-widget', [
+                    'mode' => 'reschedule',
+                    'widgetId' => 'rescheduleWidget',
+                    'action' => '#',
+                    'courts' => $courts->map(fn ($c) => ['id' => $c->court_id, 'name' => $c->nama_court, 'harga_per_jam' => (int) $c->harga_per_jam])->values(),
+                ])
+            </div>
+        </div>
+    </div>
 
-    function toggleFreeSlot(btn) {
-        btn.classList.toggle('ring-4');
-        btn.classList.toggle('ring-[#063B00]/40');
-        btn.dataset.selected = btn.dataset.selected ? '' : '1';
-        btn.querySelector('[data-label]').textContent = btn.dataset.selected ? 'Dipilih' : 'Tersedia';
-        const courtId = btn.dataset.freeSlot;
-        const picked = [...document.querySelectorAll(`[data-free-slot="${courtId}"][data-selected="1"]`)].map(b => +b.dataset.jam);
-        const form = document.getElementById(`manual-${courtId}`);
-        form.style.display = picked.length ? '' : 'none';
-        form.querySelector('[data-hidden-jam]').innerHTML = picked.map(h => `<input type="hidden" name="jam[]" value="${h}">`).join('');
-        form.querySelector('[data-selected-info]').textContent = `${picked.length} slot dipilih: ` + picked.map(h => String(h).padStart(2, '0') + ':00').join(', ');
-    }
+    @push('scripts')
+    <script>
+        const BAYAR_BADGE = {
+            lunas: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+            menunggu_konfirmasi: 'bg-amber-50 text-amber-700 border-amber-200',
+            belum_bayar: 'bg-slate-100 text-slate-600 border-slate-200',
+        };
 
-    function openBookingDetail(b) {
-        const m = document.getElementById('bookingDetail');
-        const $ = k => m.querySelector(`[data-d="${k}"]`);
-        const blokir = b.tipe === 'blokir';
-        $('nama').textContent = blokir ? 'Jadwal Diblokir' : b.nama;
-        $('kode').textContent = b.kode;
-        $('badge').textContent = blokir ? 'Diblokir' : (b.tipe === 'manual' ? 'Booking Manual' : 'Dibooking');
-        $('court').textContent = b.court;
-        $('jam').textContent = b.jam;
-        $('info').textContent = blokir ? 'Slot ditutup oleh pemilik venue.' : `${b.hp || 'No. HP tidak ada'} • ${b.bayar_label} • ${b.total}`;
-        $('catatan').textContent = b.catatan || '';
-        const wa = (b.hp || '').replace(/\D/g, '').replace(/^0/, '62');
-        $('wa').style.display = !blokir && wa ? '' : 'none';
-        $('wa').href = `https://wa.me/${wa}`;
-        $('payForm').style.display = blokir ? 'none' : '';
-        $('payForm').action = `/owner/bookings/${b.id}/pembayaran`;
-        $('payForm').querySelector('input[name=status_pembayaran]').value = b.bayar === 'lunas' ? 'belum_bayar' : 'lunas';
-        $('payBtn').textContent = b.bayar === 'lunas' ? 'Tandai Belum Bayar' : 'Tandai Lunas';
-        $('cancelForm').action = `/owner/bookings/${b.id}/cancel`;
-        $('cancelBtn').textContent = blokir ? 'Buka Blokir' : 'Batalkan Booking';
-        m.style.display = 'flex';
-    }
-
-    // Buka otomatis panel jadwal court pertama agar langsung terlihat.
-    document.addEventListener('DOMContentLoaded', () => {
-        const first = document.querySelector('[data-toggle-schedule]');
-        if (first) toggleSchedule(first.dataset.toggleSchedule);
-    });
-</script>
-@endpush
+        function openBookingDetail(b) {
+            const m = document.getElementById('bookingDetail');
+            const $ = k => m.querySelector(`[data-d="${k}"]`);
+            const show = (k, on) => $(k).style.display = on ? '' : 'none';
+            const blokir = b.tipe === 'blokir';
+            const aktif = b.status === 'aktif';
+            $('nama').textContent = b.nama;
+            $('kode').textContent = b.kode;
+            $('badge').textContent = !aktif ? 'Dibatalkan' : blokir ? 'Diblokir' : (b.tipe === 'manual' ? 'Booking Manual' : 'Booking Online');
+            $('badge').className = 'text-[11px] px-2.5 py-0.5 rounded-full border font-bold ' + (!aktif || blokir ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-[#EBF8D8] text-[#063B00] border-[#063B00]/20');
+            $('bayarBadge').textContent = b.bayar_label;
+            $('bayarBadge').className = 'text-[11px] px-2.5 py-0.5 rounded-full border font-bold ' + (BAYAR_BADGE[b.bayar] || BAYAR_BADGE.belum_bayar);
+            show('bayarBadge', !blokir);
+            $('court').textContent = b.court;
+            $('tanggal').textContent = b.tanggal_label;
+            $('jam').textContent = b.jam;
+            $('total').textContent = b.total;
+            $('hp').textContent = b.hp || '-';
+            $('email').textContent = b.email || '-';
+            $('catatan').textContent = blokir ? 'Slot ditutup oleh pemilik venue.' + (b.catatan ? ' ' + b.catatan : '') : (b.catatan || '');
+            show('catatan', blokir || b.catatan);
+            ['totalBox', 'hpBox', 'emailBox'].forEach(k => show(k, !blokir));
+            const wa = (b.hp || '').replace(/\D/g, '').replace(/^0/, '62');
+            show('wa', !blokir && wa);
+            $('wa').href = `https://wa.me/${wa}`;
+            show('payForm', !blokir && aktif);
+            $('payForm').action = `/owner/bookings/${b.id}/pembayaran`;
+            $('payForm').querySelector('input[name=status_pembayaran]').value = b.bayar === 'lunas' ? 'belum_bayar' : 'lunas';
+            $('payBtn').textContent = b.bayar === 'lunas' ? 'Tandai Belum Bayar' : 'Tandai Lunas';
+            show('rescheduleBtn', b.bisa_ubah);
+            $('rescheduleBtn').onclick = () => {
+                m.style.display = 'none';
+                document.getElementById('rescheduleModal').style.display = 'flex';
+                document.getElementById('rescheduleWidget').picker.open(b.court_id, b.tanggal, b.hours, `/owner/bookings/${b.id}/reschedule`, b.id);
+            };
+            show('cancelForm', aktif);
+            $('cancelForm').action = `/owner/bookings/${b.id}/cancel`;
+            $('cancelBtn').textContent = blokir ? 'Buka Blokir' : 'Batalkan';
+            m.style.display = 'flex';
+        }
+    </script>
+    @endpush
+@endif
 @endsection

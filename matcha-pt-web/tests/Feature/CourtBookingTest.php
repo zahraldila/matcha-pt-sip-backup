@@ -51,6 +51,7 @@ class CourtBookingTest extends TestCase
             $t->text('foto')->nullable();
             $t->string('kota')->nullable();
             $t->string('jam_operasional')->nullable();
+            $t->string('hari_buka')->nullable();
             $t->string('no_whatsapp')->nullable();
             $t->string('jenis_permukaan')->nullable();
             $t->timestamps();
@@ -193,7 +194,7 @@ class CourtBookingTest extends TestCase
         $this->actingAs($this->owner)->post("/owner/bookings/{$booking->booking_id}/pembayaran", ['status_pembayaran' => 'lunas'])->assertSessionHasNoErrors();
         $this->assertSame('lunas', $booking->fresh()->status_pembayaran);
 
-        $this->get('/owner?tanggal='.$this->date)->assertOk()->assertSee('Kevin')->assertSee('Jadwal Court 1');
+        $this->get('/owner?tab=kalender&tanggal='.$this->date)->assertOk()->assertSee('Kevin')->assertSee('Court 1');
     }
 
     public function test_owner_blocks_slot_and_adds_manual_booking(): void
@@ -219,6 +220,53 @@ class CourtBookingTest extends TestCase
         $this->actingAs($otherOwner)->post("/bookings/{$booking->booking_id}/cancel")->assertNotFound();
         $this->actingAs($this->player)->get('/owner')->assertForbidden();
         $this->assertSame('aktif', $booking->fresh()->status);
+    }
+
+    public function test_every_owner_dashboard_tab_renders(): void
+    {
+        $this->book($this->player, [8]);
+        Booking::sole()->update(['status_pembayaran' => 'lunas', 'tanggal' => today()->toDateString()]);
+
+        foreach (['ringkasan', 'kalender', 'booking', 'lapangan', 'pelanggan', 'pendapatan'] as $tab) {
+            $this->actingAs($this->owner)->get("/owner?tab={$tab}")->assertOk()->assertSee('Court 1');
+        }
+        $this->get('/owner?tab=pelanggan')->assertSee('Kevin');
+        $this->get('/owner?tab=pendapatan')->assertSee('Rp 150.000');
+    }
+
+    public function test_owner_reschedules_booking_and_can_keep_its_own_slot(): void
+    {
+        $this->book($this->player, [8, 9]);
+        $booking = Booking::sole();
+
+        $this->actingAs($this->owner)->getJson("/courts/{$this->court->court_id}/jadwal?tanggal={$this->date}&booking={$booking->booking_id}")
+            ->assertJsonPath('slots.2.milik_saya', true);
+        $this->post("/owner/bookings/{$booking->booking_id}/reschedule", ['tanggal' => $this->date, 'jam' => [9, 10]])->assertSessionHasNoErrors();
+        $this->assertSame([9, 10], $booking->fresh()->hours());
+
+        $otherOwner = User::create(['nama' => 'Lain', 'email' => 'lain@t.id', 'role' => 'venue_owner']);
+        $this->actingAs($otherOwner)->post("/owner/bookings/{$booking->booking_id}/reschedule", ['tanggal' => $this->date, 'jam' => [14]])->assertNotFound();
+        $this->actingAs($otherOwner)->getJson("/courts/{$this->court->court_id}/jadwal?tanggal={$this->date}&booking={$booking->booking_id}")
+            ->assertJsonPath('slots.3.milik_saya', false);
+    }
+
+    public function test_owner_updates_court_price_and_operating_hours_from_dashboard(): void
+    {
+        $venueId = $this->court->venue_id;
+        $this->actingAs($this->owner)->post("/owner/courts/{$this->court->court_id}/harga", ['harga_per_jam' => 200000])->assertSessionHasNoErrors();
+        $this->post("/owner/venues/{$venueId}/jam", ['jam_buka' => 8, 'jam_tutup' => 24, 'hari_buka' => 'Setiap Hari (Senin - Minggu)'])->assertSessionHasNoErrors();
+        $this->assertSame('08:00 - 00:00 WIB', Venue::find($venueId)->jam_operasional);
+        $this->get('/owner?tab=lapangan')->assertOk()->assertSee('Simpan Jam');
+
+        $this->book($this->player, [7])->assertSessionHasErrors();
+        $this->book($this->player, [23])->assertSessionHasNoErrors();
+        $this->assertSame(200000, (int) Booking::sole()->total_harga);
+
+        $this->actingAs($this->owner)->post("/owner/venues/{$venueId}/jam", ['jam_buka' => 10, 'jam_tutup' => 9])->assertSessionHasErrors('jam_tutup');
+
+        $otherOwner = User::create(['nama' => 'Lain', 'email' => 'lain@t.id', 'role' => 'venue_owner']);
+        $this->actingAs($otherOwner)->post("/owner/courts/{$this->court->court_id}/harga", ['harga_per_jam' => 1])->assertNotFound();
+        $this->actingAs($otherOwner)->post("/owner/venues/{$venueId}/jam", ['jam_buka' => 1, 'jam_tutup' => 2])->assertNotFound();
     }
 
     public function test_venue_owner_home_redirects_to_owner_dashboard(): void

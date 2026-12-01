@@ -85,7 +85,7 @@ window.MatchaSlotPicker = function (root) {
     const sumTotal = root.querySelector('[data-summary-total]');
     const allowOwn = root.dataset.mode === 'reschedule';
     const rupiah = n => 'Rp ' + Number(n).toLocaleString('id-ID');
-    let price = 0, slots = [], selected = new Set(), preselect = [];
+    let price = 0, slots = [], selected = new Set(), preselect = [], bookingId = '';
 
     function render() {
         if (!slots.length) {
@@ -119,7 +119,7 @@ window.MatchaSlotPicker = function (root) {
     async function load(keepSelection = false) {
         if (!courtSel.value || !dateIn.value) return;
         try {
-            const res = await fetch(`/courts/${courtSel.value}/jadwal?tanggal=${dateIn.value}`, { headers: { Accept: 'application/json' } });
+            const res = await fetch(`/courts/${courtSel.value}/jadwal?tanggal=${dateIn.value}${bookingId ? '&booking=' + bookingId : ''}`, { headers: { Accept: 'application/json' } });
             if (!res.ok) throw new Error();
             const data = await res.json();
             price = data.harga_per_jam;
@@ -139,7 +139,8 @@ window.MatchaSlotPicker = function (root) {
     setInterval(() => document.visibilityState === 'visible' && root.offsetParent && load(true), 30000);
 
     root.picker = {
-        open(courtId, date, hours, action) {
+        open(courtId, date, hours, action, ownBookingId = '') {
+            bookingId = ownBookingId;
             courtSel.value = courtId;
             dateIn.value = date;
             preselect = hours;
