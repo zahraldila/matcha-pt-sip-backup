@@ -110,6 +110,15 @@ class CourtBookingTest extends TestCase
             $t->time('jam_drawing')->nullable();
             $t->timestamps();
         });
+        Schema::create('tb_match_format', function ($t) {
+            $t->id('match_format_id');
+            $t->string('nama_format')->nullable();
+        });
+        Schema::create('tb_match', function ($t) {
+            $t->id('match_id');
+            $t->unsignedBigInteger('drawing_id');
+            $t->timestamps();
+        });
         (require database_path('migrations/2026_12_01_000000_create_tb_reservasi_tables.php'))->up();
         (require database_path('migrations/2026_12_01_000001_add_booking_fields_to_tb_session.php'))->up();
 
@@ -293,11 +302,13 @@ class CourtBookingTest extends TestCase
         $this->book($this->player, [8, 9]);
         $booking = Booking::sole();
 
-        $this->get('/bookings')->assertOk()->assertSee('Buat Kegiatan');
+        $this->get('/bookings')->assertOk()->assertSee('Buat kegiatan dari booking')->assertSee('onclick="openKegiatan(this)"', false);
+        $this->get('/games')->assertOk()->assertDontSee('Mabar Pagi'); // daftar sudah ter-cache sebelum kegiatan dibuat
 
         // Input venue/tanggal/jam dari form diabaikan; semuanya diambil dari booking.
         $this->kegiatan($booking, ['tanggal' => today()->addDays(9)->toDateString(), 'jam' => '20:00', 'venue_id' => 999])
             ->assertSessionHasNoErrors();
+        $this->get('/games')->assertOk()->assertSee('Mabar Pagi');
 
         $session = SessionModel::sole();
         $this->assertSame($booking->booking_id, (int) $session->booking_id);

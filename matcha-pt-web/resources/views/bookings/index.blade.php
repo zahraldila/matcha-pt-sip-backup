@@ -67,7 +67,9 @@
                                 <i class="fa-solid fa-users text-[10px]"></i> Lihat Kegiatan
                             </a>
                         @elseif($start->isFuture())
-                            <button type="button" onclick="openKegiatan({{ $b->booking_id }}, @json(($venue?->nama_venue ?? 'Venue').' • '.$b->court?->nama_court), {{ (int) $b->court?->sport_id }})"
+                            <button type="button" onclick="openKegiatan(this)" data-booking-id="{{ $b->booking_id }}" data-sport-id="{{ (int) $b->court?->sport_id }}"
+                                    data-tempat="{{ collect([$b->court?->sport?->nama_sport, $venue?->nama_venue, $b->court?->nama_court, $venue?->kota])->filter()->join(' · ') }}"
+                                    data-waktu="{{ \Illuminate\Support\Carbon::parse($b->tanggal)->locale('id')->translatedFormat('j M Y') }} · {{ $b->hoursLabel() }} WIB"
                                     class="px-3 py-1.5 rounded-lg bg-[#A8E63A] hover:bg-[#97d42f] text-[#063B00] font-bold text-xs cursor-pointer">
                                 <i class="fa-solid fa-plus text-[10px]"></i> Buat Kegiatan
                             </button>
@@ -112,86 +114,68 @@
         </div>
     </div>
     <div id="kegiatanModal" class="fixed inset-0 items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto" style="display:none; z-index: 99999;" onclick="if(event.target === this) closeKegiatan();">
-        <form method="POST" action="{{ route('games.schedule.post') }}" class="w-full max-w-lg bg-white rounded-xl p-5 space-y-3 relative">
+        <form method="POST" action="{{ route('games.schedule.post') }}" class="w-full max-w-xl bg-white rounded-3xl p-6 space-y-4 relative">
             @csrf
             <input type="hidden" name="booking_id" id="kegiatanBookingId" value="{{ old('booking_id') }}">
-            <button type="button" onclick="closeKegiatan()" class="absolute top-4 right-4 w-7 h-7 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center text-xs cursor-pointer"><i class="fa-solid fa-xmark"></i></button>
-            <div>
-                <h2 class="text-base font-bold text-[#050608]">Buat Kegiatan</h2>
-                <p id="kegiatanBookingLabel" class="text-xs text-slate-500 mt-0.5">Venue, lapangan, tanggal, dan jam mengikuti booking.</p>
+            {{-- Dipakai hanya jika court belum punya sport; format & sistem skor memakai default server. --}}
+            <input type="hidden" name="sport_id" id="kegiatanSport" value="{{ old('sport_id', $sports->first()?->sport_id) }}">
+            <div class="flex items-start justify-between gap-3">
+                <h2 class="text-xl font-black text-[#0B2A12]">Buat kegiatan dari booking</h2>
+                <button type="button" onclick="closeKegiatan()" aria-label="Tutup" class="shrink-0 w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center text-xs cursor-pointer"><i class="fa-solid fa-xmark"></i></button>
             </div>
             @unless(auth()->user()->is_host)
                 <p class="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                     Aktifkan <strong>Mode Host</strong> di <a href="{{ route('player.profile') }}" class="font-bold underline">profil</a> dulu untuk membuat kegiatan.
                 </p>
             @endunless
+            @if(old('booking_id') && $errors->any())
+                <p class="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">{{ $errors->first() }}</p>
+            @endif
 
-            <label class="block text-xs font-bold text-slate-700">Nama Kegiatan
-                <input type="text" name="nama_session" value="{{ old('nama_session') }}" required maxlength="255" placeholder="Contoh: Mabar Padel Sabtu Pagi"
-                       class="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold focus:border-[#063B00] focus:outline-none">
+            <label class="block text-sm font-bold text-[#0B2A12]">Jenis kegiatan
+                <select name="jenis_kegiatan" class="mt-1.5 w-full bg-[#EBF8D8]/50 border border-[#063B00]/15 rounded-xl px-3 py-2.5 text-sm font-medium focus:border-[#063B00] focus:outline-none">
+                    @foreach(\App\Models\SessionModel::JENIS_KEGIATAN as $jenis)
+                        <option value="{{ $jenis }}" @selected(old('jenis_kegiatan', 'Mabar') === $jenis)>{{ $jenis }}</option>
+                    @endforeach
+                </select>
             </label>
+            <label class="block text-sm font-bold text-[#0B2A12]">Nama
+                <input type="text" name="nama_session" value="{{ old('nama_session') }}" required maxlength="255"
+                       class="mt-1.5 w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-medium focus:border-[#063B00] focus:outline-none">
+            </label>
+            <div class="text-xs text-slate-500 leading-relaxed py-1">
+                <p id="kegiatanTempat"></p>
+                <p id="kegiatanWaktu"></p>
+            </div>
             <div class="grid grid-cols-2 gap-3">
-                <label class="block text-xs font-bold text-slate-700">Jenis Kegiatan
-                    <select name="jenis_kegiatan" class="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold">
-                        @foreach(\App\Models\SessionModel::JENIS_KEGIATAN as $jenis)
-                            <option value="{{ $jenis }}" @selected(old('jenis_kegiatan', 'Mabar') === $jenis)>{{ $jenis }}</option>
-                        @endforeach
-                    </select>
+                <label class="block text-sm font-bold text-[#0B2A12]">Kapasitas
+                    <input type="number" name="jumlah_pemain" min="2" value="{{ old('jumlah_pemain', 8) }}" required
+                           class="mt-1.5 w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-medium focus:border-[#063B00] focus:outline-none">
                 </label>
-                <label class="block text-xs font-bold text-slate-700">Olahraga
-                    <select name="sport_id" id="kegiatanSport" class="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold">
-                        @foreach($sports as $sport)
-                            <option value="{{ $sport->sport_id }}" @selected((int) old('sport_id') === (int) $sport->sport_id)>{{ $sport->nama_sport }}</option>
-                        @endforeach
+                <label class="block text-sm font-bold text-[#0B2A12]">Penyelenggara
+                    <select name="include_host_as_player" class="mt-1.5 w-full bg-[#EBF8D8]/50 border border-[#063B00]/15 rounded-xl px-3 py-2.5 text-sm font-medium focus:border-[#063B00] focus:outline-none">
+                        <option value="1" @selected(old('include_host_as_player', '1') === '1')>Ikut bermain</option>
+                        <option value="0" @selected(old('include_host_as_player') === '0')>Hanya penyelenggara</option>
                     </select>
-                </label>
-                <label class="block text-xs font-bold text-slate-700">Format
-                    <select name="format" class="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold">
-                        @foreach(['Americano', 'Team Americano'] as $format)
-                            <option value="{{ $format }}" @selected(old('format', 'Americano') === $format)>{{ $format }}</option>
-                        @endforeach
-                    </select>
-                </label>
-                <label class="block text-xs font-bold text-slate-700">Permainan
-                    <select name="jenis_permainan" class="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold">
-                        @foreach(['Double', 'Single'] as $jp)
-                            <option value="{{ $jp }}" @selected(old('jenis_permainan', 'Double') === $jp)>{{ $jp }}</option>
-                        @endforeach
-                    </select>
-                </label>
-                <label class="block text-xs font-bold text-slate-700">Sistem Skor
-                    <select name="scoring_system" class="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold">
-                        @foreach(\App\Services\Scoring\ScoringService::getAllowedNewScoringSystems() as $scoring)
-                            <option value="{{ $scoring }}" @selected(old('scoring_system', 'Total of 3') === $scoring)>{{ $scoring }}</option>
-                        @endforeach
-                    </select>
-                </label>
-                <label class="block text-xs font-bold text-slate-700">Kuota Pemain
-                    <input type="number" name="jumlah_pemain" min="2" value="{{ old('jumlah_pemain', 4) }}" required
-                           class="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold">
                 </label>
             </div>
-            <fieldset class="text-xs text-slate-700 space-y-1.5">
-                <legend class="font-bold mb-1">Peran kamu</legend>
-                <label class="flex items-center gap-2"><input type="radio" name="include_host_as_player" value="1" class="accent-[#063B00]" @checked(old('include_host_as_player', '1') === '1')> Ikut bermain</label>
-                <label class="flex items-center gap-2"><input type="radio" name="include_host_as_player" value="0" class="accent-[#063B00]" @checked(old('include_host_as_player') === '0')> Hanya penyelenggara</label>
-            </fieldset>
-            <button class="w-full py-2.5 rounded-xl bg-[#063B00] hover:bg-[#042a00] text-white font-bold text-xs cursor-pointer">Publikasikan Kegiatan</button>
+            <button class="px-5 py-2.5 rounded-xl bg-[#0B2A12] hover:bg-[#063B00] text-white font-bold text-sm cursor-pointer">Terbitkan</button>
         </form>
     </div>
     @push('scripts')
     <script>
-        function openKegiatan(id, label, sportId) {
-            document.getElementById('kegiatanBookingId').value = id;
-            document.getElementById('kegiatanBookingLabel').textContent = label + ' — tanggal & jam mengikuti booking.';
-            if (sportId) document.getElementById('kegiatanSport').value = sportId;
+        function openKegiatan(btn) {
+            document.getElementById('kegiatanBookingId').value = btn.dataset.bookingId;
+            document.getElementById('kegiatanTempat').textContent = btn.dataset.tempat;
+            document.getElementById('kegiatanWaktu').textContent = btn.dataset.waktu;
+            if (btn.dataset.sportId !== '0') document.getElementById('kegiatanSport').value = btn.dataset.sportId;
             document.getElementById('kegiatanModal').style.display = 'flex';
         }
         function closeKegiatan() {
             document.getElementById('kegiatanModal').style.display = 'none';
         }
         @if(old('booking_id'))
-            document.getElementById('kegiatanModal').style.display = 'flex';
+            document.querySelector('[data-booking-id="{{ (int) old('booking_id') }}"]')?.click();
         @endif
         function openReschedule(id, courtId, date, hours) {
             document.getElementById('rescheduleModal').style.display = 'flex';

@@ -64,7 +64,7 @@ class BookingController extends Controller
 
     public function index()
     {
-        $bookings = Booking::with(['court.venue', 'slots', 'session'])
+        $bookings = Booking::with(['court.venue', 'court.sport', 'slots', 'session'])
             ->where('user_id', Auth::id())
             ->orderByDesc('tanggal')
             ->orderByDesc('booking_id')

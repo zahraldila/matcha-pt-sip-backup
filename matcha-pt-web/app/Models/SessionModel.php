@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Cache;
 
 class SessionModel extends Model
 {
@@ -29,6 +30,12 @@ class SessionModel extends Model
         'booking_id',
         'jenis_kegiatan',
     ];
+
+    /** Naikkan versi cache daftar Jadwal Mabar (GameController::index) agar perubahan langsung tampil. */
+    public static function flushListCache(): void
+    {
+        Cache::forever('games.list_version', (int) Cache::get('games.list_version', 1) + 1);
+    }
 
     public const JENIS_KEGIATAN = ['Mabar', 'Coaching', 'Latihan', 'Sparring', 'Lainnya'];
 

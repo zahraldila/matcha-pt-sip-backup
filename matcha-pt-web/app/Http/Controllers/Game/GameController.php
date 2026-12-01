@@ -934,6 +934,7 @@ class GameController extends Controller
             ]);
 
             DB::commit();
+            $this->invalidateSessionListCache();
 
             if ($booking) {
                 return redirect()->route('games.show', $session->session_id)->with('toast', 'Kegiatan berhasil dibuat dari booking kamu! 🎉');
@@ -2054,8 +2055,7 @@ class GameController extends Controller
 
     private function invalidateSessionListCache(): void
     {
-        $currentVersion = (int) Cache::get('games.list_version', 1);
-        Cache::forever('games.list_version', $currentVersion + 1);
+        SessionModel::flushListCache();
     }
 
     private function deleteSessionPermanently(SessionModel $session): string

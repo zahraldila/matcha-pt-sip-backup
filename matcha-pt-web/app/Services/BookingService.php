@@ -107,6 +107,7 @@ class BookingService
                     'datetime' => "{$time['tanggal']} {$time['jam']}:00",
                     'waktu_session' => "{$time['jam']} WIB ({$time['durasi']})",
                 ]);
+                SessionModel::flushListCache();
             }
 
             return $booking;
@@ -122,6 +123,7 @@ class BookingService
             $session = $booking->session;
             if ($session && ! $this->sessionClosed($session)) {
                 $session->update(['status_session' => 'Cancelled']);
+                SessionModel::flushListCache();
             }
         });
     }
