@@ -1427,9 +1427,9 @@ class GameController extends Controller
             $isLocked = true;
         }
 
-        // Ronde terbuka (sistem skor baru): Host boleh undi ulang ronde aktif selama ronde itu belum dimulai
+        // Host boleh undi ulang ronde aktif (dan ronde sesudahnya) selama ronde itu belum dimulai
         $canRedrawRound = false;
-        if ($isHost && $isLocked && ScoringService::isOpenEndedRounds(ScoringService::detectScoringSystem($game['scoring_system'] ?? ''))) {
+        if ($isHost && $isLocked) {
             $sessionStatus = strtolower((string) ($dbSession->status_session ?? ''));
             $redrawRoundNumber = (int) (preg_replace('/[^0-9]/', '', (string) ($savedScores['_meta']['active_round'] ?? 'round_1')) ?: 1);
             $redrawRoundStarted = ! empty($savedScores['_meta']["opened_round_{$redrawRoundNumber}"]);
@@ -1439,7 +1439,7 @@ class GameController extends Controller
                     $redrawRoundStarted = true;
                 }
             }
-            $canRedrawRound = $redrawRoundNumber > 1 && ! $redrawRoundStarted && ! in_array($sessionStatus, ['completed', 'finished', 'selesai'], true);
+            $canRedrawRound = ! $redrawRoundStarted && ! in_array($sessionStatus, ['completed', 'finished', 'selesai'], true);
 
             if ($canRedrawRound && ($request->has('shuffle') || $request->has('seed'))) {
                 ScoringService::adjustFutureScheduleCore(

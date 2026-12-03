@@ -414,6 +414,37 @@ class ScoringNextRoundTest extends TestCase
         $this->assertEquals($roundOneBefore, $schedule['rounds'][1]['matches'], 'Ronde yang sudah dimainkan tidak boleh diundi ulang.');
     }
 
+    public function test_host_can_redraw_unstarted_round_of_fixed_round_session(): void
+    {
+        [$session, $hostUser] = $this->createTestSession(2);
+
+        $cacheKey = "scoring.game_{$session->session_id}";
+        Cache::put($cacheKey, [
+            'round_1_court_1' => ['status' => 'completed', 'games_a' => 2, 'games_b' => 1],
+            'round_1_court_2' => ['status' => 'completed', 'games_a' => 2, 'games_b' => 1],
+            '_meta' => ['active_round' => 'round_1'],
+        ], now()->addHours(1));
+        Cache::put("drawing.locked_{$session->session_id}", true, now()->addHours(1));
+        $this->actingAs($hostUser)->get(route('games.drawing', ['id' => $session->session_id]))->assertOk();
+
+        $this->actingAs($hostUser)->post(route('scoring.next-round'), [
+            'game_id' => $session->session_id,
+            'current_round' => 'round_1',
+            'next_round' => 'round_2',
+        ])->assertRedirect();
+        $before = Cache::get("drawing.schedule_{$session->session_id}")['rounds'];
+
+        $this->actingAs($hostUser)->get(route('games.drawing', ['id' => $session->session_id]))
+            ->assertOk()
+            ->assertSee('Undi Ulang Ronde Ini');
+
+        $this->actingAs($hostUser)->getJson(route('games.drawing', ['id' => $session->session_id, 'shuffle' => 1, 'json' => 1]))->assertOk();
+
+        $after = Cache::get("drawing.schedule_{$session->session_id}")['rounds'];
+        $this->assertCount(count($before), $after, 'Jumlah ronde tetap setelah undi ulang.');
+        $this->assertEquals($before[1]['matches'], $after[1]['matches'], 'Ronde yang sudah dimainkan tidak boleh diundi ulang.');
+    }
+
     /**
      * Test 4: Direct URL access ditolak jika ronde sebelumnya belum selesai
      */
