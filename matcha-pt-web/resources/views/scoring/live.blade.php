@@ -191,6 +191,11 @@
 
         $currentRIndex = array_search($activeRound, $allRoundsList);
         $nextRoundKey = ($currentRIndex !== false && isset($allRoundsList[$currentRIndex + 1])) ? $allRoundsList[$currentRIndex + 1] : null;
+        // Ronde terbuka: Host selalu bisa memilih Akhiri Game atau Ronde Selanjutnya (diundi ulang)
+        $isOpenEndedRounds = \App\Services\Scoring\ScoringService::isOpenEndedRounds($scoringSystem);
+        if ($isOpenEndedRounds) {
+            $nextRoundKey = 'round_' . (((int) (preg_replace('/[^0-9]/', '', $activeRound) ?: 1)) + 1);
+        }
         if ($canFinishSessionEarly ?? false) {
             $nextRoundKey = null;
         }
@@ -467,10 +472,12 @@
         <div class="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 text-center space-y-2 shadow-sm relative overflow-hidden">
             <div class="flex items-center justify-between text-xs text-slate-300 border-b border-slate-800 pb-2">
                 <span class="font-bold uppercase tracking-wider text-[#A8E63A] flex items-center gap-1.5">
-                    <i class="fa-solid fa-trophy text-[11px]"></i> {{ $unitTabLabel }} {{ $activeRoundNum }} dari {{ $scoringSystem['is_sets'] ? ($scoringSystem['max_sets'] ?? count($allRoundsList)) : count($allRoundsList) }}
+                    <i class="fa-solid fa-trophy text-[11px]"></i> {{ $unitTabLabel }} {{ $activeRoundNum }}@unless($isOpenEndedRounds) dari {{ $scoringSystem['is_sets'] ? ($scoringSystem['max_sets'] ?? count($allRoundsList)) : count($allRoundsList) }}@endunless
                 </span>
                 <span class="font-medium text-slate-400">
-                    @if($scoringSystem['is_total_of'] ?? false)
+                    @if(in_array($scoringSystem['type'] ?? '', ['standard', 'points_total', 'points_target'], true))
+                        Format: <strong class="text-white">{{ $scoringSystem['label'] }}</strong>
+                    @elseif($scoringSystem['is_total_of'] ?? false)
                         Format: <strong class="text-white">Total of {{ $scoringSystem['max_sets'] ?? 3 }} Set</strong>
                     @else
                         Target: <strong class="text-white">{{ $scoringSystem['target_games'] ?? 8 }} Games</strong>
@@ -655,6 +662,10 @@
                    class="{{ ($isMCompleted || $isMStopped) ? 'hidden' : '' }} px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold hover:bg-amber-100 shadow-2xs transition-colors flex items-center gap-1.5 justify-center cursor-pointer">
                     <i class="fa-solid fa-lock text-amber-600"></i> Kunci &amp; Selesaikan
                 </button>
+                <button type="button" id="btnUndoPoint_{{ $mIdx }}" onclick="undoPoint({{ $mIdx }})"
+                   class="{{ ($isMCompleted || $isMStopped) ? 'hidden' : '' }} px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold hover:bg-slate-100 shadow-2xs transition-colors flex items-center gap-1.5 justify-center cursor-pointer">
+                    <i class="fa-solid fa-rotate-left text-slate-500"></i> Urungkan Poin
+                </button>
                 <button type="button" id="btnStopMatch_{{ $mIdx }}" onclick="openStopMatchModal({{ $mIdx }})"
                    class="{{ ($isMCompleted || $isMStopped) ? 'hidden' : '' }} px-4 py-2.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-900 text-xs font-bold hover:bg-rose-100 shadow-2xs transition-colors flex items-center gap-1.5 justify-center cursor-pointer">
                     <i class="fa-solid fa-stop text-rose-600"></i> Akhiri Pertandingan
@@ -731,12 +742,12 @@
 
                         <button type="submit" id="btnGlobalNextRound" onclick="submitNextRound(event)"
                             class="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#063B00] hover:bg-[#042a00] text-white font-extrabold text-xs shadow-md transition-all hover:scale-[1.01] active:scale-95 cursor-pointer">
-                            <span id="btnNextRoundText">Lanjut ke {{ $unitTabLabel }} {{ $nextRoundNum }} (Lihat Drawing Lapangan)</span>
+                            <span id="btnNextRoundText">{{ $isOpenEndedRounds ? 'Ronde Selanjutnya (Atur Pemain & Undian)' : "Lanjut ke {$unitTabLabel} {$nextRoundNum} (Lihat Drawing Lapangan)" }}</span>
                             <i id="btnNextRoundIcon" class="fa-solid fa-arrow-right text-[11px] text-[#A8E63A]"></i>
                         </button>
                     </form>
                 @endif
-                <form id="globalFinishForm" action="{{ route('scoring.finish') }}" method="POST" class="{{ (($allCourtsCompleted ?? false) && (! $nextRoundKey || ($canFinishSessionEarly ?? false))) ? '' : 'hidden' }} m-0">
+                <form id="globalFinishForm" action="{{ route('scoring.finish') }}" method="POST" class="{{ (($allCourtsCompleted ?? false) && (! $nextRoundKey || $isOpenEndedRounds || ($canFinishSessionEarly ?? false))) ? '' : 'hidden' }} m-0">
                     @csrf
                     <input type="hidden" name="game_id"         value="{{ $game['id'] }}">
                     <input type="hidden" name="round"           value="{{ $activeRound }}">
@@ -756,12 +767,28 @@
 
                     <button type="submit" id="btnGlobalFinishSession" onclick="submitGlobalFinish(event)"
                         class="px-6 py-2.5 rounded-xl bg-[#063B00] hover:bg-[#042a00] text-white font-extrabold text-xs shadow-md transition-all hover:scale-[1.01] active:scale-95 flex items-center justify-center gap-2 cursor-pointer">
-                        <i class="fa-solid fa-trophy text-[11px] text-[#A8E63A]"></i> Selesaikan Sesi &amp; Lihat Juara
+                        <i class="fa-solid fa-trophy text-[11px] text-[#A8E63A]"></i> {!! $isOpenEndedRounds ? 'Akhiri Game' : 'Selesaikan Sesi &amp; Lihat Juara' !!}
                     </button>
                 </form>
             @endif
         </div>
     </div>
+    {{-- Leaderboard ronde terbuka: tampil bersama skor tiap lapangan setelah semua lapangan selesai --}}
+    @if($isOpenEndedRounds)
+    <div id="roundLeaderboardPanel" class="{{ (($allCourtsCompleted ?? false) && !empty($roundLeaderboard)) ? '' : 'hidden' }} bg-white/80 backdrop-blur-md rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs space-y-2">
+        <h3 class="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+            <i class="fa-solid fa-ranking-star text-[#063B00]"></i> Leaderboard ({{ ($game['rank_by'] ?? 'point') === 'win' ? 'Kemenangan' : 'Poin' }})
+        </h3>
+        <div class="divide-y divide-slate-100 text-xs">
+            @foreach($roundLeaderboard ?? [] as $leaderIndex => $leader)
+                <div class="flex items-center justify-between py-1.5">
+                    <span class="font-semibold text-slate-800"><span class="inline-block w-6 text-slate-400 font-bold">{{ ($leader['rank'] ?? 0) ?: ($leaderIndex + 1) }}</span>{{ $leader['name'] ?? '-' }}</span>
+                    <span class="text-slate-500 font-medium"><strong class="text-slate-900">{{ $leader['wins'] ?? 0 }}</strong> Menang &bull; <strong class="text-slate-900">{{ $leader['points_for'] ?? 0 }}</strong> Poin</span>
+                </div>
+            @endforeach
+        </div>
+    </div>
+    @endif
     {{-- Panel Kesiapan Pemain Saat Ini (Persistent Session Membership) --}}
     @php
         $sessionAllParticipants = $game['participants'] ?? [];
@@ -1191,6 +1218,10 @@
     const TARGET_SETS        = {{ $scoringSystem['target_sets'] ?? 1 }};
     const MAX_SETS           = {{ $scoringSystem['max_sets'] ?? 1 }};
     const TARGET_GAMES       = {{ (int) ($scoringSystem['target_games'] ?? 8) }};
+    const IS_OPEN_ENDED_ROUNDS = {{ $isOpenEndedRounds ? 'true' : 'false' }};
+    const IS_POINTS          = {{ !empty($scoringSystem['is_points']) ? 'true' : 'false' }};
+    const HAS_TIEBREAK       = {{ !empty($scoringSystem['tiebreak']) ? 'true' : 'false' }};
+    const TARGET_POINTS      = {{ (int) ($scoringSystem['target_points'] ?? 0) }};
     const GAME_ID        = {{ $game['id'] }};
     const ACTIVE_ROUND   = '{{ $activeRound }}';
     const ACTIVE_ROUND_NUM = '{{ preg_replace('/[^0-9]/', '', $activeRound) ?: '1' }}';
@@ -1545,7 +1576,15 @@
                 team: e.team,
                 event_id: e.eventId,
                 tClick: e.tClick,
-                status: e.status
+                status: e.status,
+                games_a: e.snapshot?.gamesA ?? null,
+                games_b: e.snapshot?.gamesB ?? null,
+                point_display_a: e.snapshot?.pointDisplays?.a ?? null,
+                point_display_b: e.snapshot?.pointDisplays?.b ?? null,
+                idx_a: e.snapshot?.idxA ?? 0,
+                idx_b: e.snapshot?.idxB ?? 0,
+                is_deuce: e.snapshot?.isDeuce ?? false,
+                advantage: e.snapshot?.advantage ?? null,
             };
         });
 
@@ -1769,8 +1808,18 @@
     }
 
     // ── Point Display Resolution ─────────────────────────────────────────────
+    function isTiebreakGame(gamesA, gamesB) {
+        return SCORING_TYPE === 'standard' && HAS_TIEBREAK && gamesA === TARGET_GAMES && gamesB === TARGET_GAMES;
+    }
+
     function getPointDisplays(cIdx) {
         let st = courtsState[cIdx];
+        if (IS_POINTS) {
+            return { a: String(st.gamesA), b: String(st.gamesB) };
+        }
+        if (isTiebreakGame(st.gamesA, st.gamesB)) {
+            return { a: String(st.idxA), b: String(st.idxB) };
+        }
         if (st.isDeuce) {
             if (st.advantage === 'A') return { a: 'ADV', b: '40' };
             if (st.advantage === 'B') return { a: '40', b: 'ADV' };
@@ -1810,8 +1859,21 @@
         const baseVersion = st.serverVersion || 0;
         const eventId = 'evt_' + CLIENT_ID + '_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
 
-        // 1. Mutasi state lokal terlebih dahulu (Tennis point ladder 0 -> 15 -> 30 -> 40 -> Game)
-        if (team === 'A') {
+        // Simpan snapshot sebelum poin untuk tombol Urungkan poin
+        st.undoStack = st.undoStack || [];
+        st.undoStack.push({ idxA: st.idxA, idxB: st.idxB, isDeuce: st.isDeuce, advantage: st.advantage, gamesA: st.gamesA, gamesB: st.gamesB });
+        if (st.undoStack.length > 100) st.undoStack.shift();
+
+        // 1. Mutasi state lokal terlebih dahulu (poin reli, tie-break, atau tennis ladder 0 -> 15 -> 30 -> 40 -> Game)
+        if (IS_POINTS) {
+            if (team === 'A') { st.gamesA++; } else { st.gamesB++; }
+            checkSetWinner(cIdx, clientSeq, tClick, baseVersion, team, eventId);
+        } else if (isTiebreakGame(st.gamesA, st.gamesB)) {
+            if (team === 'A') { st.idxA++; } else { st.idxB++; }
+            if (Math.max(st.idxA, st.idxB) >= 7 && Math.abs(st.idxA - st.idxB) >= 2) {
+                gameWonBy(st.idxA > st.idxB ? 'A' : 'B', cIdx, clientSeq, tClick, baseVersion, eventId);
+            }
+        } else if (team === 'A') {
             handlePointWonByA(cIdx, clientSeq, tClick, baseVersion, eventId);
         } else {
             handlePointWonByB(cIdx, clientSeq, tClick, baseVersion, eventId);
@@ -1825,6 +1887,31 @@
         updateDisplay(cIdx);
         const tUiDone = performance.now();
         console.log(`[Optimistic UI] Court ${st.courtNum} +1 ${team} rendered in ${(tUiDone - tClick).toFixed(2)}ms (clientSeq=${clientSeq}, baseVersion=${baseVersion}, eventId=${eventId})`);
+    }
+
+    // ── Urungkan Poin: kembalikan state sebelum poin terakhir ──────────────────
+    function undoPoint(cIdx) {
+        let st = courtsState[cIdx];
+        if (st.matchDone || st.isStopped) {
+            showToast('Skor pertandingan ini sudah selesai dan terkunci.');
+            return;
+        }
+        if (!st.undoStack || st.undoStack.length === 0) {
+            showToast('Tidak ada poin yang bisa diurungkan.');
+            return;
+        }
+        const prev = st.undoStack.pop();
+        Object.assign(st, prev);
+        st.isGameSyncing = false;
+
+        const tClick = performance.now();
+        st.lastLocalActionTime = Date.now();
+        st.localVersion = (st.localVersion || 0) + 1;
+        st.clientSeq = (st.clientSeq || 0) + 1;
+        const eventId = 'evt_undo_' + CLIENT_ID + '_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
+        queueScoreSave(cIdx, null, st.clientSeq, tClick, eventId, 'undo', null, st.serverVersion || 0);
+        updateDisplay(cIdx);
+        showToast('Poin terakhir diurungkan.');
     }
 
     function handlePointWonByA(cIdx, clientSeq, tClick, baseVersion, eventId) {
@@ -1909,6 +1996,10 @@
     }
 
     function determineWinner(gamesA, gamesB) {
+        if (['standard', 'points_total', 'points_target'].includes(SCORING_TYPE)) {
+            if (!isSetFinished(gamesA, gamesB) || gamesA === gamesB) return null;
+            return gamesA > gamesB ? 'Team A' : 'Team B';
+        }
         if (IS_TOTAL_OF) {
             if (!isSetFinished(gamesA, gamesB)) {
                 return null;
@@ -1927,6 +2018,19 @@
     }
 
     function isSetFinished(gamesA, gamesB) {
+        const high = Math.max(gamesA, gamesB);
+        const diff = Math.abs(gamesA - gamesB);
+        if (SCORING_TYPE === 'standard') {
+            // Tanpa tie-break: set selesai begitu target game tercapai (6-5 sudah selesai)
+            if (!HAS_TIEBREAK) return high >= TARGET_GAMES;
+            return (high >= TARGET_GAMES && diff >= 2) || (high === TARGET_GAMES + 1 && Math.min(gamesA, gamesB) === TARGET_GAMES);
+        }
+        if (SCORING_TYPE === 'points_total') {
+            return (gamesA + gamesB) >= TARGET_POINTS;
+        }
+        if (SCORING_TYPE === 'points_target') {
+            return high >= TARGET_POINTS && diff >= 2;
+        }
         if (IS_TOTAL_OF) {
             // Normal: sisi pertama mencapai 6 game menang, selama lawan maksimal 4
             if ((gamesA === 6 && gamesB <= 4) || (gamesB === 6 && gamesA <= 4)) {
@@ -1981,7 +2085,9 @@
         
         const isFinished = isSetFinished(st.gamesA, st.gamesB);
         if (!isFinished) {
-            if (IS_TOTAL_OF) {
+            if (['standard', 'points_total', 'points_target'].includes(SCORING_TYPE)) {
+                showToast(`Target ${'{{ $scoringSystem['label'] }}'} belum tercapai (skor saat ini: ${st.gamesA}–${st.gamesB}).`);
+            } else if (IS_TOTAL_OF) {
                 showToast(`Target set belum tercapai (skor saat ini: ${st.gamesA}–${st.gamesB}). Target 6 game; jika 5–5, lanjut sampai 7.`);
             } else {
                 showToast(`Target ${TARGET_GAMES} Games belum dicapai.`);
@@ -2037,6 +2143,8 @@
         const lockedBadge = document.getElementById('lockedBadge_' + cIdx);
         const lockedBadgeText = document.getElementById('lockedBadgeText_' + cIdx);
         const btnManual = document.getElementById('btnManualComplete_' + cIdx);
+        const btnUndo = document.getElementById('btnUndoPoint_' + cIdx);
+        if (btnUndo) btnUndo.classList.toggle('hidden', !!(st.matchDone || st.isStopped));
         const displays = getPointDisplays(cIdx);
         const courtLabel = st.courtName || ('Court ' + st.courtNum);
 
@@ -2311,6 +2419,27 @@
         syncRoundCompletionStatus();
     }
 
+    let roundLeaderboardRefreshed = false;
+    function refreshRoundLeaderboard() {
+        const panel = document.getElementById('roundLeaderboardPanel');
+        if (!panel || roundLeaderboardRefreshed) return;
+        roundLeaderboardRefreshed = true;
+        // Tunggu skor akhir tersimpan, lalu ambil leaderboard terbaru dari server
+        setTimeout(() => {
+            fetch(window.location.href, { headers: { 'Accept': 'text/html' } })
+                .then(res => res.text())
+                .then(html => {
+                    const fresh = new DOMParser().parseFromString(html, 'text/html').getElementById('roundLeaderboardPanel');
+                    const current = document.getElementById('roundLeaderboardPanel');
+                    if (fresh && current) {
+                        fresh.classList.remove('hidden');
+                        current.replaceWith(fresh);
+                    }
+                })
+                .catch(() => { roundLeaderboardRefreshed = false; });
+        }, 1500);
+    }
+
     function syncRoundCompletionStatus() {
         const courtKeys = Object.keys(courtsState);
         const allCourtsDone = courtKeys.length > 0 && courtKeys.every(k => (
@@ -2357,6 +2486,7 @@
             SESSION_PARTICIPANTS.length - withdrawnPlayerCount < MIN_REQUIRED_PLAYERS;
 
         if (allCourtsDone) {
+            refreshRoundLeaderboard();
             if (globalDot) {
                 globalDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500';
             }
@@ -2375,7 +2505,7 @@
             }
             if (IS_HOST) {
                 if (formNext) formNext.classList.toggle('hidden', canFinishAfterWithdrawal);
-                if (formFinish) formFinish.classList.toggle('hidden', !!formNext && !canFinishAfterWithdrawal);
+                if (formFinish) formFinish.classList.toggle('hidden', !!formNext && !canFinishAfterWithdrawal && !IS_OPEN_ENDED_ROUNDS);
                 if (btnRecap) btnRecap.classList.add('hidden');
             } else {
                 if (formNext) formNext.classList.add('hidden');
@@ -2847,6 +2977,10 @@
                 games_b: e.snapshot?.gamesB ?? null,
                 point_display_a: e.snapshot?.pointDisplays?.a ?? null,
                 point_display_b: e.snapshot?.pointDisplays?.b ?? null,
+                idx_a: e.snapshot?.idxA ?? 0,
+                idx_b: e.snapshot?.idxB ?? 0,
+                is_deuce: e.snapshot?.isDeuce ?? false,
+                advantage: e.snapshot?.advantage ?? null,
             };
         });
 

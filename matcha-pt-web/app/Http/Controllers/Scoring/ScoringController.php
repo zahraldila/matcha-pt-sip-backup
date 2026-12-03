@@ -200,6 +200,15 @@ class ScoringController extends Controller
         $canFinishSessionEarly = $this->canFinishEarlyAfterWithdrawal($game, $activeRound, $inactivePlayerIds);
         $isSingleMode = strtolower($session->jenis_permainan ?? ($game['jenis_permainan'] ?? 'Double')) === 'single';
 
+        $roundLeaderboard = [];
+        if (ScoringService::isOpenEndedRounds($scoringSystem)) {
+            try {
+                $roundLeaderboard = ScoringService::calculateRecap($game, ScoringService::getEffectiveScores($game, $savedScores));
+            } catch (\Throwable $e) {
+                Log::warning("[live] Gagal menghitung leaderboard ronde: {$e->getMessage()}");
+            }
+        }
+
         return view('scoring.live', compact(
             'game',
             'matchContext',
@@ -218,7 +227,8 @@ class ScoringController extends Controller
             'pausedPlayerIds',
             'withdrawnPlayerIds',
             'canFinishSessionEarly',
-            'isSingleMode'
+            'isSingleMode',
+            'roundLeaderboard'
         ));
     }
 
@@ -1030,6 +1040,12 @@ class ScoringController extends Controller
                             if (($scorePayload['status'] ?? '') === 'completed') {
                                 break;
                             }
+                        }
+                    } elseif ($evAction === 'undo' && ($scorePayload['status'] ?? '') !== 'completed' && isset($ev['games_a'], $ev['games_b'])) {
+                        // Urungkan poin: pulihkan snapshot state sebelum poin terakhir
+                        $scorePayload = $this->applyUndoSnapshotToState($scorePayload, $ev);
+                        if (! empty($evEventId)) {
+                            $appliedBatchEventIds[] = $evEventId;
                         }
                     } elseif ($evAction === 'completion' || ($ev['status'] ?? '') === 'completed') {
                         $evGamesA = isset($ev['games_a']) ? (int) $ev['games_a'] : (isset($ev['snapshot']['gamesA']) ? (int) $ev['snapshot']['gamesA'] : null);
@@ -2388,6 +2404,27 @@ class ScoringController extends Controller
         $isTeamFormat = str_contains(strtolower($game['match_format'] ?? ''), 'team');
         $unitLabel = $isTeamFormat ? 'Set' : 'Ronde';
 
+        // Ronde terbuka (sistem skor baru): undi ronde berikutnya dari pemain aktif terkini
+        $isFreshTransition = ($savedScores['_meta']['active_round'] ?? '') !== $nextRound;
+        if (ScoringService::isOpenEndedRounds($scoringSystem) && $isFreshTransition && (int) $nextNum === ((int) $currNum + 1)) {
+            if (! $this->isRoundFullyCompleted($game, $currentRound, $savedScores)) {
+                return redirect()->route('scoring.live', [
+                    'id' => $gameId,
+                    'format' => request('format', $game['match_format'] ?? 'Americano'),
+                    'round' => $currentRound,
+                    'court' => (int) $request->input('court', 0),
+                ])->with('error', 'Set/Ronde saat ini belum selesai. Selesaikan seluruh pertandingan terlebih dahulu.');
+            }
+
+            ScoringService::adjustFutureScheduleCore(
+                $session,
+                ScoringService::getWithdrawnPlayerIds($session),
+                ScoringService::getPausedPlayerIds($session),
+                (int) $nextNum
+            );
+            $game = $this->getGameData($gameId);
+        }
+
         // 0a. Validasi batas akhir sesi: jika sudah pada ronde terakhir, jangan buat ronde N+1 atau fallback
         $cachedSchedule = Cache::get("drawing.schedule_{$gameId}", []);
         $drawingRounds = ! empty($game['drawing']) ? $game['drawing'] : ($cachedSchedule['rounds'] ?? []);
@@ -3583,7 +3620,7 @@ class ScoringController extends Controller
                 );
 
                 $hasSessionStatusChanges = ! empty($cachedSchedule['withdrawn_player_ids']) || ! empty($cachedSchedule['paused_player_ids']);
-                if (! $isLocked && ! $hasSessionStatusChanges && ($currentParticipantNames !== $cachedPlayerNames || ($expectedRounds !== null && count($cachedRounds) !== $expectedRounds))) {
+                if (! $isLocked && ! $hasSessionStatusChanges && ($currentParticipantNames !== $cachedPlayerNames || ($expectedRounds !== null && ! ScoringService::isOpenEndedRounds($scoringSystem) && count($cachedRounds) !== $expectedRounds))) {
                     $isCacheStale = true;
                 }
             }
@@ -3698,7 +3735,7 @@ class ScoringController extends Controller
                 }
             }
             ksort($normalizedRounds);
-            if (! empty($expectedRounds) && $expectedRounds > 0) {
+            if (! empty($expectedRounds) && $expectedRounds > 0 && ! ScoringService::isOpenEndedRounds($scoringSystem)) {
                 $normalizedRounds = array_slice($normalizedRounds, 0, $expectedRounds, true);
             }
             $rounds = $normalizedRounds;
@@ -3757,6 +3794,7 @@ class ScoringController extends Controller
                 'match_format' => $format,
                 'jenis_permainan' => $sessionJenisPermainan ?? 'Double',
                 'scoring_system' => $dbSession->scoring_system ?? 'Total of 3',
+                'rank_by' => $dbSession->rank_by ?? 'point',
                 'host' => [
                     'name' => $dbSession->host->nama ?? 'Host Matcha',
                     'role' => 'Host Game',
@@ -4093,6 +4131,13 @@ class ScoringController extends Controller
                 $idxA = 3;
                 $idxB = 3;
             }
+            $sessionScoringSystem = ScoringService::detectScoringSystem((string) ($session?->scoring_system ?? ''));
+            if (ScoringService::isTiebreakGame($gamesA, $gamesB, $sessionScoringSystem)) {
+                $idxA = (int) $ptA;
+                $idxB = (int) $ptB;
+                $isDeuce = false;
+                $advantage = null;
+            }
 
             return [
                 'match_id' => $match->match_id,
@@ -4298,8 +4343,36 @@ class ScoringController extends Controller
         $isSets = (bool) ($scoringSystem['is_sets'] ?? true);
         $targetGames = (int) ($scoringSystem['target_games'] ?? 6);
 
-        // Mutasi poin dengan tennis ladder (0 -> 15 -> 30 -> 40 -> Game Win)
-        if ($team === 'A') {
+        $isPointsScoring = ! empty($scoringSystem['is_points']);
+        $isTiebreak = ScoringService::isTiebreakGame($gamesA, $gamesB, $scoringSystem);
+
+        if ($isPointsScoring) {
+            // Poin reli: setiap reli langsung menambah 1 poin
+            if ($team === 'A') {
+                $gamesA++;
+            } elseif ($team === 'B') {
+                $gamesB++;
+            }
+            $idxA = 0;
+            $idxB = 0;
+            $isDeuce = false;
+            $advantage = null;
+        } elseif ($isTiebreak) {
+            // Tie-break: poin 1, 2, 3, ... minimal 7 dengan selisih dua
+            if ($team === 'A') {
+                $idxA++;
+            } elseif ($team === 'B') {
+                $idxB++;
+            }
+            if (max($idxA, $idxB) >= 7 && abs($idxA - $idxB) >= 2) {
+                $idxA > $idxB ? $gamesA++ : $gamesB++;
+                $idxA = 0;
+                $idxB = 0;
+            }
+            $isDeuce = false;
+            $advantage = null;
+        } elseif ($team === 'A') {
+            // Mutasi poin dengan tennis ladder (0 -> 15 -> 30 -> 40 -> Game Win)
             if ($isDeuce) {
                 if ($advantage === 'A') {
                     // Game won by Team A
@@ -4364,7 +4437,13 @@ class ScoringController extends Controller
         }
 
         // Resolusi point displays
-        if ($isDeuce) {
+        if ($isPointsScoring) {
+            $pointDisplayA = (string) $gamesA;
+            $pointDisplayB = (string) $gamesB;
+        } elseif (ScoringService::isTiebreakGame($gamesA, $gamesB, $scoringSystem)) {
+            $pointDisplayA = (string) $idxA;
+            $pointDisplayB = (string) $idxB;
+        } elseif ($isDeuce) {
             $pointDisplayA = ($advantage === 'A') ? 'ADV' : '40';
             $pointDisplayB = ($advantage === 'B') ? 'ADV' : '40';
         } else {
@@ -4401,6 +4480,38 @@ class ScoringController extends Controller
             'sets_b' => $setsB,
             'status' => $status,
             'winner_team' => $winnerTeam,
+            'set_history' => [
+                ['set' => (int) ($currentState['set_number'] ?? 1), 'score_a' => $gamesA, 'score_b' => $gamesB],
+            ],
+        ]);
+    }
+
+    /**
+     * Pulihkan state poin dari snapshot klien untuk aksi Urungkan poin.
+     *
+     * @param  array{games_a: int, games_b: int, idx_a?: int, idx_b?: int, is_deuce?: bool, advantage?: ?string, point_display_a?: ?string, point_display_b?: ?string}  $snapshot
+     */
+    protected function applyUndoSnapshotToState(array $currentState, array $snapshot): array
+    {
+        $gamesA = max(0, (int) $snapshot['games_a']);
+        $gamesB = max(0, (int) $snapshot['games_b']);
+        $advantage = in_array($snapshot['advantage'] ?? null, ['A', 'B'], true) ? $snapshot['advantage'] : null;
+
+        return array_merge($currentState, [
+            'score_a' => $gamesA,
+            'score_b' => $gamesB,
+            'games_a' => $gamesA,
+            'games_b' => $gamesB,
+            'idx_a' => max(0, (int) ($snapshot['idx_a'] ?? 0)),
+            'idx_b' => max(0, (int) ($snapshot['idx_b'] ?? 0)),
+            'is_deuce' => (bool) ($snapshot['is_deuce'] ?? false),
+            'advantage' => $advantage,
+            'point_display_a' => (string) ($snapshot['point_display_a'] ?? '0'),
+            'point_display_b' => (string) ($snapshot['point_display_b'] ?? '0'),
+            'status' => 'in_progress',
+            'winner_team' => null,
+            'sets_a' => 0,
+            'sets_b' => 0,
             'set_history' => [
                 ['set' => (int) ($currentState['set_number'] ?? 1), 'score_a' => $gamesA, 'score_b' => $gamesB],
             ],

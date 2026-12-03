@@ -8,6 +8,7 @@ use App\Models\Court;
 use App\Models\Drawing;
 use App\Models\GameMatch;
 use App\Models\Kudos;
+use App\Models\MatchFormat;
 use App\Models\MatchParticipant;
 use App\Models\Player;
 use App\Models\SessionModel;
@@ -559,7 +560,7 @@ class GameController extends Controller
             'players.*.level' => 'required|string|max:50',
             'players.*.type' => 'required|in:Host,Member,Guest',
         ], [
-            'scoring_system.in' => 'Sistem skor yang dipilih tidak valid. Pilihan tersedia: Total of 3–10 atau First to 2–10.',
+            'scoring_system.in' => 'Sistem skor yang dipilih tidak valid. Pilih skoring standar (2–12 game), total poin tetap, atau target poin selisih dua.',
         ]);
 
         // Validasi format Team Americano: Wajib Genap (2 pemain per tim)
@@ -606,13 +607,16 @@ class GameController extends Controller
                 'sport_id' => $sport->sport_id,
                 'venue_id' => $request->venue_id,
                 'nama_session' => $request->nama_session,
-                'scoring_system' => $request->scoring_system ?? 'Total of 3',
+                'scoring_system' => $request->scoring_system ?? 'Standard 6',
                 'waktu_session' => $scheduledTime.' WIB',
                 'datetime' => $scheduledDate.' '.$scheduledTime.':00',
                 'status_session' => 'Ready for Drawing',
                 'jumlah_pemain' => (string) count($request->players),
                 'jenis_permainan' => $jenisPermainan,
             ]);
+            if (Schema::hasColumn('tb_session', 'rank_by')) {
+                $session->update(['rank_by' => $request->input('rank_by', 'point')]);
+            }
 
             // 4. Hubungkan court ke session
             $session->courts()->sync($courts->pluck('court_id'));
@@ -672,7 +676,7 @@ class GameController extends Controller
             $session->players()->sync($playerIds);
 
             // 7. Simpan drawing awal ke tb_drawing dengan match_format_id yang sesuai
-            $formatId = str_contains(strtolower($request->format), 'team') ? 4 : 1;
+            $formatId = MatchFormat::resolveIdForFormat($request->format);
             Drawing::create([
                 'session_id' => $session->session_id,
                 'match_format_id' => $formatId,
@@ -787,12 +791,12 @@ class GameController extends Controller
             'level_rekomendasi' => 'nullable|string',
             'deskripsi' => 'nullable|string',
         ], [
-            'scoring_system.in' => 'Sistem skor yang dipilih tidak valid. Pilihan tersedia: Total of 3–10 atau First to 2–10.',
+            'scoring_system.in' => 'Sistem skor yang dipilih tidak valid. Pilih skoring standar (2–12 game), total poin tetap, atau target poin selisih dua.',
         ]);
 
         $format = $request->input('format', 'Americano');
         $isTeamAmericano = str_contains(strtolower($format), 'team');
-        $scoringSystem = $request->input('scoring_system', 'Total of 3');
+        $scoringSystem = $request->input('scoring_system', 'Standard 6');
         $jenisPermainan = $isTeamAmericano ? 'Double' : $request->input('jenis_permainan', 'Double');
         $isSingle = strtolower($jenisPermainan) === 'single';
         $jumlahPemain = (int) $request->input('jumlah_pemain');
@@ -1423,8 +1427,33 @@ class GameController extends Controller
             $isLocked = true;
         }
 
+        // Ronde terbuka (sistem skor baru): Host boleh undi ulang ronde aktif selama ronde itu belum dimulai
+        $canRedrawRound = false;
+        if ($isHost && $isLocked && ScoringService::isOpenEndedRounds(ScoringService::detectScoringSystem($game['scoring_system'] ?? ''))) {
+            $sessionStatus = strtolower((string) ($dbSession->status_session ?? ''));
+            $redrawRoundNumber = (int) (preg_replace('/[^0-9]/', '', (string) ($savedScores['_meta']['active_round'] ?? 'round_1')) ?: 1);
+            $redrawRoundStarted = ! empty($savedScores['_meta']["opened_round_{$redrawRoundNumber}"]);
+            foreach ($savedScores as $scoreKey => $scoreValue) {
+                $isRedrawRoundKey = $scoreKey === "round_{$redrawRoundNumber}" || str_starts_with((string) $scoreKey, "round_{$redrawRoundNumber}_");
+                if ($isRedrawRoundKey && is_array($scoreValue) && (($scoreValue['games_a'] ?? 0) > 0 || ($scoreValue['games_b'] ?? 0) > 0 || in_array($scoreValue['status'] ?? '', ['completed', 'stopped'], true))) {
+                    $redrawRoundStarted = true;
+                }
+            }
+            $canRedrawRound = $redrawRoundNumber > 1 && ! $redrawRoundStarted && ! in_array($sessionStatus, ['completed', 'finished', 'selesai'], true);
+
+            if ($canRedrawRound && ($request->has('shuffle') || $request->has('seed'))) {
+                ScoringService::adjustFutureScheduleCore(
+                    $dbSession,
+                    ScoringService::getWithdrawnPlayerIds($dbSession),
+                    ScoringService::getPausedPlayerIds($dbSession),
+                    $redrawRoundNumber,
+                    true
+                );
+            }
+        }
+
         // Cegah pengacakan ulang jika match sudah terkunci
-        if ($isLocked && ($request->has('shuffle') || $request->has('seed'))) {
+        if ($isLocked && ! $canRedrawRound && ($request->has('shuffle') || $request->has('seed'))) {
             if ($request->wantsJson() || $request->ajax() || $request->query('json')) {
                 return response()->json([
                     'success' => false,
@@ -1490,7 +1519,7 @@ class GameController extends Controller
 
             $hasScheduleAdjusted = ScoringService::hasScheduleBeenAdjusted($dbSession);
             $hasSessionStatusChanges = ! empty($savedSchedule['withdrawn_player_ids']) || ! empty($savedSchedule['paused_player_ids']) || $hasScheduleAdjusted;
-            if (! $isLocked && ! $hasSessionStatusChanges && ($currentParticipantNames !== $cachedPlayerNames || ($expectedRounds !== null && count($savedSchedule['rounds']) !== $expectedRounds))) {
+            if (! $isLocked && ! $hasSessionStatusChanges && ($currentParticipantNames !== $cachedPlayerNames || ($expectedRounds !== null && ! ScoringService::isOpenEndedRounds($scoringSystem) && count($savedSchedule['rounds']) !== $expectedRounds))) {
                 $isCacheStale = true;
             }
         }
@@ -1755,7 +1784,8 @@ class GameController extends Controller
             'roundStatus',
             'activeRoundNum',
             'pausedPlayerIds',
-            'withdrawnPlayerIds'
+            'withdrawnPlayerIds',
+            'canRedrawRound'
         ));
     }
 
@@ -1806,7 +1836,7 @@ class GameController extends Controller
             $session->status_session = 'In Progress';
             $session->save();
 
-            $formatId = str_contains(strtolower($format), 'team') ? 4 : 1;
+            $formatId = MatchFormat::resolveIdForFormat($format);
             $drawing = Drawing::firstOrCreate(
                 ['session_id' => $session->session_id],
                 [

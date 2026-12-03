@@ -73,14 +73,253 @@ class ScoringService
     public static function getAllowedNewScoringSystems(): array
     {
         $options = [];
-        foreach (self::getSelectableTotalOfOptions() as $sets) {
-            $options[] = "Total of {$sets}";
+        foreach (self::getSelectableGamesPerSetOptions() as $games) {
+            $options[] = "Standard {$games}";
+            $options[] = "Standard {$games} No TB";
         }
-        foreach (self::getSelectableFirstToOptions() as $games) {
-            $options[] = "First to {$games}";
+        foreach (self::getSelectableTotalPointsOptions() as $points) {
+            $options[] = "Total {$points} Points";
+        }
+        foreach (self::getSelectableTargetPointsOptions() as $points) {
+            $options[] = "Target {$points} Points";
         }
 
         return $options;
+    }
+
+    /**
+     * Opsi sistem skor yang dikelompokkan untuk dropdown form pembuatan sesi.
+     *
+     * @return array<string, array<string, string>>
+     */
+    public static function getScoringOptionGroups(): array
+    {
+        $groups = [
+            'Skoring Standar (0-15-30-40)' => [],
+            'Total Poin Tetap' => [],
+            'Target Poin (Selisih 2)' => [],
+        ];
+        foreach (self::getSelectableGamesPerSetOptions() as $games) {
+            $groups['Skoring Standar (0-15-30-40)']["Standard {$games}"] = "Standar · {$games} Game · Tie-break";
+            $groups['Skoring Standar (0-15-30-40)']["Standard {$games} No TB"] = "Standar · {$games} Game · Tanpa Tie-break";
+        }
+        foreach (self::getSelectableTotalPointsOptions() as $points) {
+            $groups['Total Poin Tetap']["Total {$points} Points"] = "Total {$points} Poin";
+        }
+        foreach (self::getSelectableTargetPointsOptions() as $points) {
+            $groups['Target Poin (Selisih 2)']["Target {$points} Points"] = "Target {$points} Poin · Selisih 2";
+        }
+
+        return $groups;
+    }
+
+    /**
+     * Target game per set untuk skoring standar tenis (2 sampai 12, default 6).
+     *
+     * @return array<int, int>
+     */
+    public static function getSelectableGamesPerSetOptions(): array
+    {
+        return range(2, 12);
+    }
+
+    /**
+     * Opsi total poin tetap (poin reli) per pertandingan.
+     *
+     * @return array<int, int>
+     */
+    public static function getSelectableTotalPointsOptions(): array
+    {
+        return [16, 21, 24, 32];
+    }
+
+    /**
+     * Opsi target poin dengan selisih dua (poin reli).
+     *
+     * @return array<int, int>
+     */
+    public static function getSelectableTargetPointsOptions(): array
+    {
+        return [11, 15, 21];
+    }
+
+    /**
+     * Label tampilan untuk string sistem skor.
+     */
+    public static function getScoringSystemLabel(string $scoringSystem): string
+    {
+        return self::detectScoringSystem($scoringSystem)['label'];
+    }
+
+    /**
+     * Nama format sesi dari tb_drawing -> tb_match_format (mis. "Team Americano", "Mexicano").
+     */
+    public static function resolveSessionFormatName(SessionModel $session): string
+    {
+        try {
+            $drawing = Drawing::where('session_id', $session->session_id)->with('matchFormat')->first();
+
+            return (string) ($drawing?->matchFormat?->nama_format ?? 'Americano');
+        } catch (\Throwable $e) {
+            return 'Americano';
+        }
+    }
+
+    /**
+     * Undi ronde untuk format Mexicano / Team Mexicano (berdasarkan peringkat sementara)
+     * atau Undian Bebas (acak penuh). Mengembalikan null jika pemain aktif tidak mencukupi,
+     * sehingga alur lama yang menandai ronde tidak dapat dimulai tetap dipakai.
+     *
+     * Mexicano: per lapangan peringkat 1 & 4 vs 2 & 3. Team Mexicano: tim peringkat 1 vs 2, 3 vs 4.
+     *
+     * @return array<int, array<string, mixed>>|null
+     */
+    public static function buildStandingsDrawnRounds(
+        SessionModel $session,
+        Collection $allPlayers,
+        Collection $activePlayers,
+        array $currentRounds,
+        int $freezeUpToRound,
+        int $totalRounds,
+        int $courtCount,
+        bool $isTeamFormat,
+        bool $isRandomDraw
+    ): ?array {
+        $toInfo = fn ($p) => [
+            'id' => (int) $p->player_id,
+            'name' => $p->nama,
+            'gender' => $p->gender ?? 'Male',
+            'level' => $p->level ?? 'Intermediate',
+        ];
+        $activeIds = $activePlayers->pluck('player_id')->map(fn ($id) => (int) $id)->all();
+
+        // Unit undian: pemain (individu) atau pasangan tetap (urutan pemain sesi, sama seperti drawing awal)
+        $units = [];
+        if ($isTeamFormat) {
+            $ordered = $allPlayers->values();
+            for ($i = 0; $i + 1 < $ordered->count(); $i += 2) {
+                $pair = [$ordered[$i], $ordered[$i + 1]];
+                if (in_array((int) $pair[0]->player_id, $activeIds, true) && in_array((int) $pair[1]->player_id, $activeIds, true)) {
+                    $units[] = array_map($toInfo, $pair);
+                }
+            }
+            $unitsPerCourt = 2;
+        } else {
+            foreach ($activePlayers as $p) {
+                $units[] = [$toInfo($p)];
+            }
+            $unitsPerCourt = 4;
+        }
+
+        $playableCourts = min($courtCount, intdiv(count($units), $unitsPerCourt));
+        if ($playableCourts < 1) {
+            return null;
+        }
+
+        // Klasemen sementara dari ronde yang sudah dimainkan (poin = game/poin yang diraih)
+        $scores = Cache::get("scoring.game_{$session->session_id}", []);
+        $points = [];
+        $wins = [];
+        for ($r = 1; $r <= $freezeUpToRound; $r++) {
+            foreach (array_values($currentRounds[$r]['matches'] ?? []) as $cIdx => $match) {
+                $score = $scores[self::buildMatchKey("round_{$r}", $cIdx + 1, max(1, $courtCount))] ?? null;
+                if (! is_array($score)) {
+                    continue;
+                }
+                $gamesA = (int) ($score['games_a'] ?? ($score['score_a'] ?? 0));
+                $gamesB = (int) ($score['games_b'] ?? ($score['score_b'] ?? 0));
+                foreach (['team_a' => [$gamesA, $gamesB], 'team_b' => [$gamesB, $gamesA]] as $side => [$for, $against]) {
+                    foreach ($match[$side] ?? [] as $player) {
+                        $playerId = (int) (is_array($player) ? ($player['id'] ?? 0) : 0);
+                        $points[$playerId] = ($points[$playerId] ?? 0) + $for;
+                        $wins[$playerId] = ($wins[$playerId] ?? 0) + ($for > $against ? 1 : 0);
+                    }
+                }
+            }
+        }
+
+        $rankByWins = ($session->rank_by ?? 'point') === 'win';
+        $rounds = [];
+        for ($r = $freezeUpToRound + 1; $r <= $totalRounds; $r++) {
+            shuffle($units);
+            if (! $isRandomDraw) {
+                // Urutan stabil setelah diacak: peringkat seri tetap teracak
+                usort($units, function (array $a, array $b) use ($points, $wins, $rankByWins) {
+                    $sum = fn (array $unit, array $table) => array_sum(array_map(fn ($p) => $table[$p['id']] ?? 0, $unit));
+                    $primaryA = $rankByWins ? $sum($a, $wins) : $sum($a, $points);
+                    $primaryB = $rankByWins ? $sum($b, $wins) : $sum($b, $points);
+                    if ($primaryA !== $primaryB) {
+                        return $primaryB <=> $primaryA;
+                    }
+
+                    return $sum($b, $rankByWins ? $points : $wins) <=> $sum($a, $rankByWins ? $points : $wins);
+                });
+            }
+
+            $matches = [];
+            for ($c = 0; $c < $playableCourts; $c++) {
+                $group = array_slice($units, $c * $unitsPerCourt, $unitsPerCourt);
+                if ($isTeamFormat) {
+                    [$teamA, $teamB] = [$group[0], $group[1]];
+                } else {
+                    $teamA = [$group[0][0], $group[3][0]];
+                    $teamB = [$group[1][0], $group[2][0]];
+                }
+                $matches[] = [
+                    'court' => $c + 1,
+                    'court_name' => 'Court '.($c + 1),
+                    'team_a' => $teamA,
+                    'team_b' => $teamB,
+                    'team_a_names' => array_column($teamA, 'name'),
+                    'team_b_names' => array_column($teamB, 'name'),
+                    'teamA_names' => array_column($teamA, 'name'),
+                    'teamB_names' => array_column($teamB, 'name'),
+                    'status' => 'Scheduled',
+                ];
+            }
+
+            $restingNames = [];
+            foreach (array_slice($units, $playableCourts * $unitsPerCourt) as $unit) {
+                foreach ($unit as $p) {
+                    $restingNames[] = $p['name'];
+                }
+            }
+
+            $rounds[$r] = [
+                'round' => $r,
+                'round_number' => $r,
+                'round_name' => "Ronde {$r}",
+                'round_title' => "Ronde {$r}",
+                'court_count' => $courtCount,
+                'matches' => $matches,
+                'resting' => $restingNames,
+                'rotation_bench' => $restingNames,
+            ];
+        }
+
+        return $rounds;
+    }
+
+    /**
+     * Sistem skor baru memakai ronde terbuka: setelah semua lapangan selesai, Host memilih
+     * Akhiri game atau Ronde selanjutnya (undi ulang dengan pemain terkini).
+     */
+    public static function isOpenEndedRounds(array $scoringSystem): bool
+    {
+        return in_array($scoringSystem['type'] ?? '', ['standard', 'points_total', 'points_target'], true);
+    }
+
+    /**
+     * Apakah game saat ini adalah tie-break (skoring standar, tie-break aktif, skor game seri di target).
+     */
+    public static function isTiebreakGame(int $gamesA, int $gamesB, array $scoringSystem): bool
+    {
+        if (($scoringSystem['type'] ?? '') !== 'standard' || empty($scoringSystem['tiebreak'])) {
+            return false;
+        }
+        $target = (int) ($scoringSystem['target_games'] ?? 6);
+
+        return $gamesA === $target && $gamesB === $target;
     }
 
     /**
@@ -102,6 +341,50 @@ class ScoringService
     public static function detectScoringSystem(string $scoringSystem = ''): array
     {
         $str = trim($scoringSystem);
+
+        // Skoring standar tenis: 0-15-30-40, deuce, set dengan target game (2-12), tie-break opsional
+        if (preg_match('/^standard\s*(\d+)(\s*no\s*tb)?$/i', $str, $matches)) {
+            $games = (int) $matches[1];
+            if (! in_array($games, self::getSelectableGamesPerSetOptions(), true)) {
+                $games = 6;
+            }
+            $tiebreak = empty($matches[2]);
+
+            return [
+                'type' => 'standard',
+                'category' => 'standard',
+                'max_sets' => 1,
+                'target_sets' => 1,
+                'target_games' => $games,
+                'target_total_games' => $games,
+                'tiebreak' => $tiebreak,
+                'label' => "Standar {$games} Game".($tiebreak ? ' (Tie-break)' : ' (Tanpa Tie-break)'),
+                'is_sets' => false,
+                'is_total_of' => false,
+                'is_points' => false,
+            ];
+        }
+
+        // Poin reli: total poin tetap, atau target poin dengan selisih dua
+        if (preg_match('/^(total|target)\s*(\d+)\s*points?$/i', $str, $matches)) {
+            $isTotal = strtolower($matches[1]) === 'total';
+            $points = max(1, (int) $matches[2]);
+
+            return [
+                'type' => $isTotal ? 'points_total' : 'points_target',
+                'category' => 'points',
+                'max_sets' => 1,
+                'target_sets' => 1,
+                'target_games' => $points,
+                'target_total_games' => $points,
+                'target_points' => $points,
+                'tiebreak' => false,
+                'label' => $isTotal ? "Total {$points} Poin" : "Target {$points} Poin (Selisih 2)",
+                'is_sets' => false,
+                'is_total_of' => false,
+                'is_points' => true,
+            ];
+        }
 
         // Grup Total of X (Total Games gabungan kedua tim dalam satu pertandingan)
         if (preg_match('/total\s*of\s*(\d+)/i', $str, $matches)) {
@@ -181,6 +464,11 @@ class ScoringService
     ): ?int {
         $system = is_array($scoringSystem) ? $scoringSystem : self::detectScoringSystem($scoringSystem);
 
+        // Ronde terbuka: setiap ronde diundi saat Host memilih Ronde selanjutnya
+        if (self::isOpenEndedRounds($system)) {
+            return 1;
+        }
+
         // 1. Total of N: Jumlah set/ronde yang dimainkan adalah N
         if (! empty($system['is_total_of']) || ($system['category'] ?? '') === 'total_of' || ! empty($system['is_sets'])) {
             return (int) ($system['max_sets'] ?? 3);
@@ -255,6 +543,29 @@ class ScoringService
      */
     public static function isMatchCompleted(int $gamesA, int $gamesB, array $scoringSystem): bool
     {
+        $type = $scoringSystem['type'] ?? '';
+        $high = max($gamesA, $gamesB);
+        $diff = abs($gamesA - $gamesB);
+
+        if ($type === 'standard') {
+            $target = (int) ($scoringSystem['target_games'] ?? 6);
+            if (empty($scoringSystem['tiebreak'])) {
+                // Tanpa tie-break: set selesai begitu salah satu sisi mencapai target game (6-5 sudah selesai)
+                return $high >= $target;
+            }
+
+            // Dengan tie-break: menang selisih dua game, atau G+1 - G hasil tie-break
+            return ($high >= $target && $diff >= 2) || ($high === $target + 1 && min($gamesA, $gamesB) === $target);
+        }
+
+        if ($type === 'points_total') {
+            return ($gamesA + $gamesB) >= (int) ($scoringSystem['target_points'] ?? 24);
+        }
+
+        if ($type === 'points_target') {
+            return $high >= (int) ($scoringSystem['target_points'] ?? 21) && $diff >= 2;
+        }
+
         $isTotalOf = ($scoringSystem['category'] ?? '') === 'total_of'
             || ($scoringSystem['is_total_of'] ?? false)
             || preg_match('/total\s*of\s*(\d+)/i', $scoringSystem['label'] ?? '');
@@ -302,6 +613,14 @@ class ScoringService
      */
     public static function determineMatchWinner(int $gamesA, int $gamesB, array $scoringSystem): ?string
     {
+        if (in_array($scoringSystem['type'] ?? '', ['standard', 'points_total', 'points_target'], true)) {
+            if (! self::isMatchCompleted($gamesA, $gamesB, $scoringSystem) || $gamesA === $gamesB) {
+                return null;
+            }
+
+            return $gamesA > $gamesB ? 'Team A' : 'Team B';
+        }
+
         $isTotalOf = ($scoringSystem['category'] ?? '') === 'total_of'
             || ($scoringSystem['is_total_of'] ?? false)
             || preg_match('/total\s*of\s*(\d+)/i', $scoringSystem['label'] ?? '');
@@ -1015,7 +1334,12 @@ class ScoringService
 
         // Sort: Di Americano prioritaskan akumulasi Total Poin/Games, lalu selisih poin, lalu kemenangan, lalu selisih game, lalu abjad (deterministic tie-break)
         $ranked = array_values($stats);
-        usort($ranked, function ($a, $b) {
+        $rankByWins = ($game['rank_by'] ?? 'point') === 'win';
+        usort($ranked, function ($a, $b) use ($rankByWins) {
+            // Leaderboard berdasarkan kemenangan: jumlah menang lebih dulu, lalu poin
+            if ($rankByWins && $b['wins'] !== $a['wins']) {
+                return $b['wins'] - $a['wins'];
+            }
             if ($b['points_for'] !== $a['points_for']) {
                 return $b['points_for'] - $a['points_for'];
             }
@@ -1054,6 +1378,7 @@ class ScoringService
                     'label' => 'Belum Ada Hasil',
                     'color' => 'gray',
                 ];
+
                 continue;
             }
 
@@ -2219,7 +2544,7 @@ class ScoringService
     /**
      * Logika inti penyesuaian jadwal ronde mendatang berdasarkan status pemain aktif, withdrawn, dan resting/paused.
      */
-    public static function adjustFutureScheduleCore(SessionModel $session, array $allWithdrawnIds, array $allPausedIds, int $currentRoundNumber): array
+    public static function adjustFutureScheduleCore(SessionModel $session, array $allWithdrawnIds, array $allPausedIds, int $currentRoundNumber, bool $reshuffle = false): array
     {
         $sessionId = $session->session_id;
         $lock = Cache::lock("drawing.lock_{$sessionId}", 5);
@@ -2239,7 +2564,7 @@ class ScoringService
             $scheduleCacheKey = "drawing.schedule_{$sessionId}";
             $cachedSchedule = Cache::get($scheduleCacheKey);
 
-            $format = strtolower($session->match_format ?? 'americano');
+            $format = strtolower($session->match_format ?? self::resolveSessionFormatName($session));
             $isTeamFormat = str_contains($format, 'team');
             $drawingMode = $session->jenis_permainan ?? 'Double';
             $isSingle = strtolower($drawingMode) === 'single';
@@ -2389,7 +2714,8 @@ class ScoringService
                     }
                 }
             }
-            $freezeUpToRound = max(0, min($currentRoundNumber, $lastLockedRoundNumber));
+            // Ronde sebelum ronde aktif sudah dimainkan: selalu dibekukan meski match belum tercatat di DB
+            $freezeUpToRound = max(0, min($currentRoundNumber, $lastLockedRoundNumber), $currentRoundNumber - 1);
 
             $updatedRounds = [];
             // 1. Pertahankan ronde lampau & yang sedang terkunci secara utuh
@@ -2405,7 +2731,39 @@ class ScoringService
             $minRequiredPlayers = $isSingle ? 2 : 4;
 
             // 2. Format Team Americano dengan pasangan tetap:
-            if ($isTeamFormat) {
+            if ($isTeamFormat && ($reshuffle || ! isset($currentRounds[$freezeUpToRound + 1])) && $remainingRoundCount > 0 && count($allPlayers) >= 4 && count($allPlayers) % 2 === 0) {
+                // Undi ulang / ronde baru: pasangan tim tetap, hanya susunan lawan yang diundi
+                $reshuffled = (new TeamAmericanoService)->generateTeamRounds($allPlayers->toArray(), $courtCount, random_int(1000, 999999), $remainingRoundCount);
+                foreach (array_values($reshuffled['rounds'] ?? []) as $offset => $roundData) {
+                    $roundNumber = $freezeUpToRound + 1 + $offset;
+                    $roundData['round'] = $roundNumber;
+                    $currentRounds[$roundNumber] = $roundData;
+                }
+            }
+            $standingsRounds = null;
+            if ($remainingRoundCount > 0 && (str_contains($format, 'mexicano') || str_contains($format, 'undian'))) {
+                $standingsRounds = self::buildStandingsDrawnRounds(
+                    $session,
+                    $allPlayers,
+                    $activePlayers,
+                    $currentRounds,
+                    $freezeUpToRound,
+                    $totalRounds,
+                    $courtCount,
+                    $isTeamFormat,
+                    str_contains($format, 'undian')
+                );
+            }
+
+            if ($standingsRounds !== null) {
+                foreach ($standingsRounds as $roundNumber => $roundData) {
+                    $roundData['paused_players'] = $pausedPlayerNames;
+                    $roundData['paused_player_ids'] = $allPausedIds;
+                    $roundData['withdrawn_players'] = $allWithdrawnIds;
+                    $roundData['resting'] = array_values(array_unique(array_merge($roundData['resting'] ?? [], $pausedPlayerNames)));
+                    $updatedRounds[$roundNumber] = $roundData;
+                }
+            } elseif ($isTeamFormat) {
                 // Jangan memasangkan partner dengan orang lain secara diam-diam.
                 // Jika tim tidak lengkap karena partner keluar/istirahat, tandai tim dan match tersebut sebagai invalid/incomplete.
                 for ($r = $freezeUpToRound + 1; $r <= $totalRounds; $r++) {
@@ -2477,6 +2835,10 @@ class ScoringService
                         'gender' => $p->gender ?? 'Male',
                         'level' => $p->level ?? 'Intermediate',
                     ])->toArray();
+                    if ($reshuffle) {
+                        // Undi ulang: acak urutan pemain agar pasangan & lawan ronde berikutnya berubah
+                        shuffle($normalizedActive);
+                    }
 
                     $americanoService = new AmericanoService;
                     $previousOpponentHistory = [];

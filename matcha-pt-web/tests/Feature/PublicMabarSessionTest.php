@@ -571,7 +571,7 @@ class PublicMabarSessionTest extends TestCase
             'nama_session' => 'Mabar First to 8 Pemain',
             'sport_id' => $sport->sport_id,
             'format' => 'Americano',
-            'scoring_system' => 'First to 8',
+            'scoring_system' => 'Standard 8',
             'venue_id' => $venue->venue_id,
             'court_ids' => [$court->court_id],
             'tanggal' => now()->addDays(2)->toDateString(),
@@ -584,7 +584,7 @@ class PublicMabarSessionTest extends TestCase
         $response->assertSessionHasNoErrors();
         $this->assertDatabaseHas('tb_session', [
             'nama_session' => 'Mabar First to 8 Pemain',
-            'scoring_system' => 'First to 8',
+            'scoring_system' => 'Standard 8',
             'jumlah_pemain' => 8,
         ]);
 
@@ -593,7 +593,7 @@ class PublicMabarSessionTest extends TestCase
             'nama_session' => 'Team Mabar First to 6 Pemain',
             'sport_id' => $sport->sport_id,
             'format' => 'Team Americano',
-            'scoring_system' => 'First to 6',
+            'scoring_system' => 'Standard 6',
             'venue_id' => $venue->venue_id,
             'court_ids' => [$court->court_id],
             'tanggal' => now()->addDays(3)->toDateString(),
@@ -606,7 +606,7 @@ class PublicMabarSessionTest extends TestCase
         $responseTeam->assertSessionHasNoErrors();
         $this->assertDatabaseHas('tb_session', [
             'nama_session' => 'Team Mabar First to 6 Pemain',
-            'scoring_system' => 'First to 6',
+            'scoring_system' => 'Standard 6',
             'jumlah_pemain' => 6,
         ]);
 
@@ -615,7 +615,7 @@ class PublicMabarSessionTest extends TestCase
             'nama_session' => 'Single First to 4 Pemain',
             'sport_id' => $sport->sport_id,
             'format' => 'Americano',
-            'scoring_system' => 'First to 4',
+            'scoring_system' => 'Standard 4',
             'venue_id' => $venue->venue_id,
             'court_ids' => [$court->court_id],
             'tanggal' => now()->addDays(4)->toDateString(),
@@ -628,7 +628,7 @@ class PublicMabarSessionTest extends TestCase
         $responseSingle->assertSessionHasNoErrors();
         $this->assertDatabaseHas('tb_session', [
             'nama_session' => 'Single First to 4 Pemain',
-            'scoring_system' => 'First to 4',
+            'scoring_system' => 'Standard 4',
             'jumlah_pemain' => 4,
         ]);
     }
@@ -652,7 +652,7 @@ class PublicMabarSessionTest extends TestCase
             'nama_session' => 'Team Ganjil Ditolak',
             'sport_id' => $sport->sport_id,
             'format' => 'Team Americano',
-            'scoring_system' => 'First to 8',
+            'scoring_system' => 'Standard 8',
             'venue_id' => $venue->venue_id,
             'court_ids' => [$court->court_id],
             'tanggal' => now()->addDays(2)->toDateString(),
@@ -669,7 +669,7 @@ class PublicMabarSessionTest extends TestCase
             'nama_session' => 'Double Kurang Pemain',
             'sport_id' => $sport->sport_id,
             'format' => 'Americano',
-            'scoring_system' => 'First to 6',
+            'scoring_system' => 'Standard 6',
             'venue_id' => $venue->venue_id,
             'court_ids' => [$court->court_id],
             'tanggal' => now()->addDays(2)->toDateString(),

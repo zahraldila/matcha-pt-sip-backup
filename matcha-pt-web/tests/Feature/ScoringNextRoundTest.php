@@ -8,6 +8,7 @@ use App\Models\SessionModel;
 use App\Models\Sport;
 use App\Models\User;
 use App\Models\Venue;
+use App\Services\Scoring\ScoringService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -320,6 +321,97 @@ class ScoringNextRoundTest extends TestCase
         // Pastikan active_round di cache terupdate ke round_2
         $updatedCache = Cache::get($cacheKey);
         $this->assertEquals('round_2', $updatedCache['_meta']['active_round']);
+    }
+
+    public function test_open_ended_scoring_draws_next_round_on_demand(): void
+    {
+        [$session, $hostUser] = $this->createTestSession(2);
+        $session->update(['scoring_system' => 'Standard 6']);
+
+        // Sistem skor baru hanya mengundi satu ronde di awal
+        $scheduleKey = "drawing.schedule_{$session->session_id}";
+        Cache::forget($scheduleKey);
+
+        $cacheKey = "scoring.game_{$session->session_id}";
+        Cache::put($cacheKey, [
+            'round_1_court_1' => ['status' => 'completed', 'games_a' => 6, 'games_b' => 2],
+            'round_1_court_2' => ['status' => 'completed', 'games_a' => 7, 'games_b' => 6],
+            '_meta' => ['active_round' => 'round_1'],
+        ], now()->addHours(1));
+
+        $res = $this->actingAs($hostUser)->post(route('scoring.next-round'), [
+            'game_id' => $session->session_id,
+            'current_round' => 'round_1',
+            'next_round' => 'round_2',
+        ]);
+
+        $res->assertRedirect(route('games.drawing', ['id' => $session->session_id, 'round' => 2]));
+        $this->assertEquals('round_2', Cache::get($cacheKey)['_meta']['active_round']);
+
+        $schedule = Cache::get($scheduleKey);
+        $this->assertArrayHasKey(2, $schedule['rounds'], 'Ronde 2 harus diundi saat Host memilih Ronde selanjutnya.');
+        $this->assertCount(2, $schedule['rounds'][2]['matches']);
+    }
+
+    public function test_mexicano_next_round_pairs_players_by_standings(): void
+    {
+        [$session] = $this->createTestSession(2);
+        $session->update(['scoring_system' => 'Standard 6']);
+        $players = $session->players()->orderBy('tb_player.player_id')->get()->values();
+        $info = fn ($i) => ['id' => (int) $players[$i]->player_id, 'name' => $players[$i]->nama];
+
+        Cache::put("drawing.schedule_{$session->session_id}", ['rounds' => [1 => ['round' => 1, 'matches' => [
+            ['court' => 1, 'team_a' => [$info(0), $info(1)], 'team_b' => [$info(2), $info(3)]],
+            ['court' => 2, 'team_a' => [$info(4), $info(5)], 'team_b' => [$info(6), $info(7)]],
+        ]]]], now()->addHours(1));
+        Cache::put("scoring.game_{$session->session_id}", [
+            'round_1_court_1' => ['status' => 'completed', 'games_a' => 6, 'games_b' => 0],
+            'round_1_court_2' => ['status' => 'completed', 'games_a' => 6, 'games_b' => 3],
+        ], now()->addHours(1));
+
+        $session = $session->fresh();
+        $session->match_format = 'Mexicano';
+        $result = ScoringService::adjustFutureScheduleCore($session, [], [], 2);
+
+        $ids = fn (array $team) => array_map(fn ($p) => (int) $p['id'], $team);
+        [$courtOne, $courtTwo] = $result['rounds'][2]['matches'];
+        $top = array_merge($ids($courtOne['team_a']), $ids($courtOne['team_b']));
+        sort($top);
+        $this->assertSame([$info(0)['id'], $info(1)['id'], $info(4)['id'], $info(5)['id']], $top, 'Empat peringkat teratas bermain di lapangan 1.');
+
+        // Lapangan 2: peringkat 5 & 8 vs 6 & 7 -> setiap tim berisi satu pemain dari grup 3 poin dan satu dari grup 0 poin
+        $midGroup = [$info(6)['id'], $info(7)['id']];
+        foreach (['team_a', 'team_b'] as $side) {
+            $this->assertCount(1, array_intersect($ids($courtTwo[$side]), $midGroup));
+        }
+    }
+
+    public function test_host_can_redraw_unstarted_open_ended_round(): void
+    {
+        [$session, $hostUser] = $this->createTestSession(2);
+        $session->update(['scoring_system' => 'Total 24 Points']);
+
+        $cacheKey = "scoring.game_{$session->session_id}";
+        Cache::put($cacheKey, [
+            'round_1_court_1' => ['status' => 'completed', 'games_a' => 13, 'games_b' => 11],
+            'round_1_court_2' => ['status' => 'completed', 'games_a' => 12, 'games_b' => 12],
+            '_meta' => ['active_round' => 'round_1'],
+        ], now()->addHours(1));
+        Cache::put("drawing.locked_{$session->session_id}", true, now()->addHours(1));
+
+        $this->actingAs($hostUser)->post(route('scoring.next-round'), [
+            'game_id' => $session->session_id,
+            'current_round' => 'round_1',
+            'next_round' => 'round_2',
+        ])->assertRedirect();
+        $roundOneBefore = Cache::get("drawing.schedule_{$session->session_id}")['rounds'][1]['matches'];
+
+        $res = $this->actingAs($hostUser)->getJson(route('games.drawing', ['id' => $session->session_id, 'shuffle' => 1, 'json' => 1]));
+
+        $res->assertOk();
+        $schedule = Cache::get("drawing.schedule_{$session->session_id}");
+        $this->assertCount(2, $schedule['rounds'][2]['matches'], 'Ronde 2 tetap terisi setelah undi ulang.');
+        $this->assertEquals($roundOneBefore, $schedule['rounds'][1]['matches'], 'Ronde yang sudah dimainkan tidak boleh diundi ulang.');
     }
 
     /**

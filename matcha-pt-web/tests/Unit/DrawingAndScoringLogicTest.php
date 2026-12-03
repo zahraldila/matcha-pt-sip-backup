@@ -127,30 +127,25 @@ class DrawingAndScoringLogicTest extends TestCase
 
     public function test_scoring_validation_rules_and_legacy_separation()
     {
-        // 1. Seluruh opsi baru Total of 3..10 dan First to 2..10 valid untuk sesi baru
-        foreach (range(3, 10) as $sets) {
-            $this->assertTrue(ScoringService::isValidNewScoringOption("Total of {$sets}"), "Total of {$sets} harus valid");
+        // 1. Opsi baru: skoring standar 2..12 game (dengan/tanpa tie-break), total poin tetap, target poin
+        foreach (range(2, 12) as $games) {
+            $this->assertTrue(ScoringService::isValidNewScoringOption("Standard {$games}"), "Standard {$games} harus valid");
+            $this->assertTrue(ScoringService::isValidNewScoringOption("Standard {$games} No TB"), "Standard {$games} No TB harus valid");
         }
-        foreach (range(2, 10) as $games) {
-            $this->assertTrue(ScoringService::isValidNewScoringOption("First to {$games}"), "First to {$games} harus valid");
-        }
+        $this->assertTrue(ScoringService::isValidNewScoringOption('Total 24 Points'));
+        $this->assertTrue(ScoringService::isValidNewScoringOption('Target 21 Points'));
 
-        // 2. Opsi legacy (11, 15, 21) TIDAK boleh dipilih untuk sesi baru
-        foreach ([11, 15, 21] as $legacyGames) {
-            $this->assertFalse(
-                ScoringService::isValidNewScoringOption("First to {$legacyGames}"),
-                "First to {$legacyGames} adalah opsi legacy dan tidak boleh diizinkan untuk sesi baru."
-            );
+        // 2. Opsi lama (Total of / First to) tidak lagi dipilih untuk sesi baru
+        foreach (['Total of 3', 'First to 8', 'First to 21'] as $legacy) {
+            $this->assertFalse(ScoringService::isValidNewScoringOption($legacy), "{$legacy} adalah opsi lama.");
         }
 
         // 3. Nilai rusak atau di luar rentang ditolak
         $invalidOptions = [
-            'Total of 1',
-            'Total of 2',
-            'Total of 11',
-            'First to 1',
-            'First to 25',
-            'Total of abc',
+            'Standard 1',
+            'Standard 13',
+            'Total 99 Points',
+            'Target 2 Points',
             'Custom Scoring',
             '',
             null,
@@ -166,11 +161,11 @@ class DrawingAndScoringLogicTest extends TestCase
         $validator = Validator::make(
             ['scoring_system' => 'Total of 99'],
             ['scoring_system' => ['required', 'string', Rule::in(ScoringService::getAllowedNewScoringSystems())]],
-            ['scoring_system.in' => 'Sistem skor yang dipilih tidak valid. Pilihan tersedia: Total of 3–10 atau First to 2–10.']
+            ['scoring_system.in' => 'Sistem skor tidak valid.']
         );
         $this->assertTrue($validator->fails());
         $this->assertSame(
-            'Sistem skor yang dipilih tidak valid. Pilihan tersedia: Total of 3–10 atau First to 2–10.',
+            'Sistem skor tidak valid.',
             $validator->errors()->first('scoring_system')
         );
 
@@ -180,6 +175,72 @@ class DrawingAndScoringLogicTest extends TestCase
             ['scoring_system' => ['required', 'string', Rule::in(ScoringService::getAllowedNewScoringSystems())]]
         );
         $this->assertTrue($legacyValidator->fails(), 'Opsi legacy First to 11 harus ditolak pada pembuatan sesi baru.');
+    }
+
+    public function test_standard_and_point_scoring_completion_rules()
+    {
+        $tb = ScoringService::detectScoringSystem('Standard 6');
+        $this->assertTrue($tb['tiebreak']);
+        $this->assertTrue(ScoringService::isMatchCompleted(6, 4, $tb));
+        $this->assertFalse(ScoringService::isMatchCompleted(6, 5, $tb), '6-5 dengan tie-break belum selesai (selisih dua).');
+        $this->assertTrue(ScoringService::isMatchCompleted(7, 5, $tb));
+        $this->assertFalse(ScoringService::isMatchCompleted(6, 6, $tb));
+        $this->assertTrue(ScoringService::isTiebreakGame(6, 6, $tb));
+        $this->assertTrue(ScoringService::isMatchCompleted(7, 6, $tb));
+        $this->assertSame('Team B', ScoringService::determineMatchWinner(6, 7, $tb));
+
+        $noTb = ScoringService::detectScoringSystem('Standard 6 No TB');
+        $this->assertFalse($noTb['tiebreak']);
+        $this->assertTrue(ScoringService::isMatchCompleted(6, 5, $noTb), 'Tanpa tie-break: 6-5 sudah mengakhiri set.');
+        $this->assertFalse(ScoringService::isTiebreakGame(6, 6, $noTb));
+
+        $four = ScoringService::detectScoringSystem('Standard 4');
+        $this->assertTrue(ScoringService::isMatchCompleted(4, 2, $four));
+        $this->assertTrue(ScoringService::isTiebreakGame(4, 4, $four));
+
+        $total = ScoringService::detectScoringSystem('Total 24 Points');
+        $this->assertFalse(ScoringService::isMatchCompleted(12, 11, $total));
+        $this->assertTrue(ScoringService::isMatchCompleted(12, 12, $total));
+        $this->assertNull(ScoringService::determineMatchWinner(12, 12, $total), 'Seri tidak punya pemenang.');
+        $this->assertSame('Team A', ScoringService::determineMatchWinner(13, 11, $total));
+
+        $target = ScoringService::detectScoringSystem('Target 21 Points');
+        $this->assertFalse(ScoringService::isMatchCompleted(21, 20, $target));
+        $this->assertTrue(ScoringService::isMatchCompleted(23, 21, $target));
+        $this->assertTrue(ScoringService::isMatchCompleted(21, 15, $target));
+    }
+
+    public function test_server_point_delta_handles_tiebreak_points_and_undo()
+    {
+        $controller = new ScoringController;
+        $apply = new \ReflectionMethod($controller, 'applyPointDeltaToState');
+        $undo = new \ReflectionMethod($controller, 'applyUndoSnapshotToState');
+
+        // Tie-break pada 6-6: poin angka, menang minimal 7 dengan selisih dua
+        $tb = ScoringService::detectScoringSystem('Standard 6');
+        $state = ['games_a' => 6, 'games_b' => 6, 'idx_a' => 0, 'idx_b' => 0];
+        for ($i = 0; $i < 6; $i++) {
+            $state = $apply->invoke($controller, $state, 'A', $tb);
+            $state = $apply->invoke($controller, $state, 'B', $tb);
+        }
+        $this->assertSame('6', $state['point_display_a']);
+        $state = $apply->invoke($controller, $state, 'A', $tb);
+        $this->assertSame('in_progress', $state['status'], '7-6 di tie-break belum selesai.');
+        $state = $apply->invoke($controller, $state, 'A', $tb);
+        $this->assertSame(7, $state['games_a']);
+        $this->assertSame('completed', $state['status']);
+        $this->assertSame('Team A', $state['winner_team']);
+
+        // Poin reli: +1 langsung jadi poin
+        $points = ScoringService::detectScoringSystem('Target 11 Points');
+        $state = $apply->invoke($controller, ['games_a' => 0, 'games_b' => 0], 'B', $points);
+        $this->assertSame(1, $state['games_b']);
+        $this->assertSame('1', $state['point_display_b']);
+
+        // Urungkan: pulihkan snapshot sebelum poin
+        $restored = $undo->invoke($controller, $state, ['games_a' => 0, 'games_b' => 0, 'point_display_a' => '0', 'point_display_b' => '0']);
+        $this->assertSame(0, $restored['games_b']);
+        $this->assertSame('in_progress', $restored['status']);
     }
 
     public function test_americano_explicit_round_count_matches_total_of_configuration_for_single_and_double()

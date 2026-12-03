@@ -20,6 +20,7 @@ class SessionModel extends Model
         'venue_id',
         'nama_session',
         'scoring_system',
+        'rank_by',
         'waktu_session',
         'datetime',
         'status_session',

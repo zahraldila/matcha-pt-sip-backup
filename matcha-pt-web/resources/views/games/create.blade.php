@@ -109,42 +109,55 @@
                     <i class="fa-solid fa-chevron-right text-xs text-slate-400 group-hover:text-[#063B00] group-hover:translate-x-1 transition-all"></i>
                 </button>
 
-                <!-- 3. Mexicano (DISABLED) -->
-                <button type="button" disabled class="w-full glass-card opacity-60 bg-slate-50/50 border border-slate-200/60 rounded-2xl p-4 flex items-center justify-between cursor-not-allowed text-left select-none">
+                <!-- 3. Mexicano (ACTIVE) -->
+                <button type="button" onclick="selectGameType('Mexicano', 'Pairings follow the current standings')" class="w-full glass-card hover:border-[#063B00] rounded-2xl p-4 flex items-center justify-between group transition-all text-left">
                     <div class="flex items-center gap-4">
-                        <div class="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200/80 flex items-center justify-center text-lg text-slate-400 shrink-0">
+                        <div class="w-12 h-12 rounded-2xl bg-[#EBF8D8] border border-[#C4E992] flex items-center justify-center text-lg text-[#063B00] group-hover:scale-105 transition-transform shrink-0">
                             <i class="fa-solid fa-chart-line"></i>
                         </div>
                         <div class="space-y-0.5">
                             <div class="flex items-center gap-2">
-                                <h3 class="text-sm font-extrabold text-slate-500">Mexicano</h3>
-                                <span class="text-[9px] font-bold bg-slate-100 text-slate-500 border border-slate-200 px-2 py-0.5 rounded-full uppercase">Segera Hadir</span>
+                                <h3 class="text-sm font-extrabold text-[#050608] group-hover:text-[#063B00] transition-colors">Mexicano</h3>
+                                <span class="text-[10px] font-bold bg-[#EBF8D8] text-[#063B00] border border-[#C4E992] px-2 py-0.5 rounded-full">PERINGKAT</span>
                             </div>
-                            <p class="text-xs text-slate-400">Rotasi berdasarkan peringkat sementara agar pertandingan selalu imbang</p>
+                            <p class="text-xs text-slate-500">Rotasi berdasarkan peringkat sementara agar pertandingan selalu imbang</p>
                         </div>
                     </div>
-                    <div class="w-7 h-7 rounded-xl bg-slate-100 flex items-center justify-center text-slate-400 text-xs">
-                        <i class="fa-solid fa-lock text-[10px]"></i>
-                    </div>
+                    <i class="fa-solid fa-chevron-right text-xs text-slate-400 group-hover:text-[#063B00] group-hover:translate-x-1 transition-all"></i>
                 </button>
 
-                <!-- 4. Team Mexicano (DISABLED) -->
-                <button type="button" disabled class="w-full glass-card opacity-60 bg-slate-50/50 border border-slate-200/60 rounded-2xl p-4 flex items-center justify-between cursor-not-allowed text-left select-none">
+                <!-- 4. Team Mexicano (ACTIVE) -->
+                <button type="button" onclick="selectGameType('Team Mexicano', 'Fixed teams matched by current standings')" class="w-full glass-card hover:border-[#063B00] rounded-2xl p-4 flex items-center justify-between group transition-all text-left">
                     <div class="flex items-center gap-4">
-                        <div class="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200/80 flex items-center justify-center text-lg text-slate-400 shrink-0">
+                        <div class="w-12 h-12 rounded-2xl bg-[#EBF8D8] border border-[#C4E992] flex items-center justify-center text-lg text-[#063B00] group-hover:scale-105 transition-transform shrink-0">
                             <i class="fa-solid fa-users-rectangle"></i>
                         </div>
                         <div class="space-y-0.5">
                             <div class="flex items-center gap-2">
-                                <h3 class="text-sm font-extrabold text-slate-500">Team Mexicano</h3>
-                                <span class="text-[9px] font-bold bg-slate-100 text-slate-500 border border-slate-200 px-2 py-0.5 rounded-full uppercase">Segera Hadir</span>
+                                <h3 class="text-sm font-extrabold text-[#050608] group-hover:text-[#063B00] transition-colors">Team Mexicano</h3>
+                                <span class="text-[10px] font-bold bg-[#EBF8D8] text-[#063B00] border border-[#C4E992] px-2 py-0.5 rounded-full">FIXED TEAMS</span>
                             </div>
-                            <p class="text-xs text-slate-400">Format Mexicano kompetitif dengan pasangan tim yang tetap</p>
+                            <p class="text-xs text-slate-500">Format Mexicano kompetitif dengan pasangan tim yang tetap</p>
                         </div>
                     </div>
-                    <div class="w-7 h-7 rounded-xl bg-slate-100 flex items-center justify-center text-slate-400 text-xs">
-                        <i class="fa-solid fa-lock text-[10px]"></i>
+                    <i class="fa-solid fa-chevron-right text-xs text-slate-400 group-hover:text-[#063B00] group-hover:translate-x-1 transition-all"></i>
+                </button>
+
+                <!-- 4b. Undian Bebas (ACTIVE) -->
+                <button type="button" onclick="selectGameType('Undian Bebas', 'Random draw every round')" class="w-full glass-card hover:border-[#063B00] rounded-2xl p-4 flex items-center justify-between group transition-all text-left">
+                    <div class="flex items-center gap-4">
+                        <div class="w-12 h-12 rounded-2xl bg-[#EBF8D8] border border-[#C4E992] flex items-center justify-center text-lg text-[#063B00] group-hover:scale-105 transition-transform shrink-0">
+                            <i class="fa-solid fa-shuffle"></i>
+                        </div>
+                        <div class="space-y-0.5">
+                            <div class="flex items-center gap-2">
+                                <h3 class="text-sm font-extrabold text-[#050608] group-hover:text-[#063B00] transition-colors">Undian Bebas</h3>
+                                <span class="text-[10px] font-bold bg-[#EBF8D8] text-[#063B00] border border-[#C4E992] px-2 py-0.5 rounded-full">ACAK</span>
+                            </div>
+                            <p class="text-xs text-slate-500">Pasangan dan lawan diundi acak setiap ronde</p>
+                        </div>
                     </div>
+                    <i class="fa-solid fa-chevron-right text-xs text-slate-400 group-hover:text-[#063B00] group-hover:translate-x-1 transition-all"></i>
                 </button>
 
                 <!-- 5. Mixicano (DISABLED) -->
@@ -310,28 +323,16 @@
                     
                     <div class="relative z-10">
                         <select id="scoringGeneralValue" onchange="renderPlayers()" class="sr-only">
-                            <option value="Total of 3" selected>Total of 3</option>
-                            <option value="Total of 4">Total of 4</option>
-                            <option value="Total of 5">Total of 5</option>
-                            <option value="Total of 6">Total of 6</option>
-                            <option value="Total of 7">Total of 7</option>
-                            <option value="Total of 8">Total of 8</option>
-                            <option value="Total of 9">Total of 9</option>
-                            <option value="Total of 10">Total of 10</option>
-                            <option value="First to 2">First to 2</option>
-                            <option value="First to 3">First to 3</option>
-                            <option value="First to 4">First to 4</option>
-                            <option value="First to 5">First to 5</option>
-                            <option value="First to 6">First to 6</option>
-                            <option value="First to 7">First to 7</option>
-                            <option value="First to 8">First to 8</option>
-                            <option value="First to 9">First to 9</option>
-                            <option value="First to 10">First to 10</option>
+                            @foreach(\App\Services\Scoring\ScoringService::getScoringOptionGroups() as $scoringGroupLabel => $scoringGroupOptions)
+                                @foreach($scoringGroupOptions as $scoringValue => $scoringLabel)
+                                    <option value="{{ $scoringValue }}" data-group="{{ $scoringGroupLabel }}" @selected($scoringValue === 'Standard 6')>{{ $scoringLabel }}</option>
+                                @endforeach
+                            @endforeach
                         </select>
 
                         <button type="button" id="scoringDropdownTrigger" onclick="toggleScoringDropdown()"
                             class="w-full bg-slate-50/90 border border-slate-200/80 rounded-2xl px-4 py-3 text-xs text-slate-900 font-semibold text-left focus:bg-white focus:border-[#063B00] focus:ring-2 focus:ring-[#A8E63A]/20 focus:outline-none transition-all shadow-2xs flex items-center justify-between gap-3 cursor-pointer">
-                            <span id="scoringDropdownLabel" class="min-w-0 truncate">Total of 3</span>
+                            <span id="scoringDropdownLabel" class="min-w-0 truncate">Standar · 6 Game · Tie-break</span>
                             <i id="scoringDropdownIcon" class="fa-solid fa-chevron-down text-xs text-slate-400 shrink-0"></i>
                         </button>
                         <div id="scoringDropdownMenu" class="hidden absolute z-30 left-0 right-0 mt-2 max-h-56 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl" style="max-height: min(14rem, calc(100vh - 12rem)); overflow-y: auto;"></div>
@@ -874,7 +875,15 @@
         if (!scoringSelect || !menu || !label) return;
 
         menu.innerHTML = '';
+        let lastGroup = null;
         Array.from(scoringSelect.options).forEach(option => {
+            if (option.dataset.group && option.dataset.group !== lastGroup) {
+                lastGroup = option.dataset.group;
+                const header = document.createElement('div');
+                header.className = 'px-2.5 py-1 mt-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-400 border-b border-slate-100';
+                header.textContent = lastGroup;
+                menu.appendChild(header);
+            }
             const item = document.createElement('button');
             item.type = 'button';
             const isSelected = String(scoringSelect.value) === String(option.value);
@@ -892,7 +901,7 @@
         });
 
         const selected = scoringSelect.options[scoringSelect.selectedIndex] || scoringSelect.options[0];
-        label.textContent = selected ? selected.textContent : 'Total of 3';
+        label.textContent = selected ? selected.textContent : 'Standar · 6 Game · Tie-break';
     }
 
     function toggleScoringDropdown() {
@@ -1358,6 +1367,10 @@
 
     function selectSport(sport) {
         selectedSport = sport;
+        // Tenis otomatis memakai skoring standar (0-15-30-40, 6 game, tie-break)
+        if (sport === 'Tennis') {
+            selectScoringOption('Standard 6');
+        }
         document.getElementById('selectedSportLabel').innerText = sport;
         filterVenuesBySport();
         goToStep(2);
@@ -1844,7 +1857,7 @@
 
         container.innerHTML = html;
 
-        const scoringSystem = document.getElementById('scoringGeneralValue')?.value || 'Total of 3';
+        const scoringSystem = document.getElementById('scoringGeneralValue')?.value || 'Standard 6';
         const isFirstTo = scoringSystem.toLowerCase().startsWith('first to');
         const numCourts = parseInt(document.getElementById('numCourts')?.value) || 1;
         const isTeamAmericano = selectedGameType && selectedGameType.toLowerCase().includes('team');
@@ -1879,7 +1892,7 @@
     }
 
     async function startDrawingAction() {
-        const scoringSystem = document.getElementById('scoringGeneralValue')?.value || 'Total of 3';
+        const scoringSystem = document.getElementById('scoringGeneralValue')?.value || 'Standard 6';
         const isFirstTo = scoringSystem.toLowerCase().startsWith('first to');
         const numCourts = parseInt(document.getElementById('numCourts')?.value) || 1;
         const isAmericanoSingle = selectedGameType === 'Americano' && jenisPermainan === 'Single';

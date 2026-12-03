@@ -246,35 +246,10 @@
                         <span class="text-[10px] text-slate-400 font-normal">Pilih sistem poin yang digunakan</span>
                     </label>
                     @php
-                        $currScoring = old('scoring_system', 'Total of 3');
-                        $totalOfOptions = [
-                            'Total of 3' => 'Total of 3 Poin',
-                            'Total of 4' => 'Total of 4 Poin',
-                            'Total of 5' => 'Total of 5 Poin',
-                            'Total of 6' => 'Total of 6 Poin',
-                            'Total of 7' => 'Total of 7 Poin',
-                            'Total of 8' => 'Total of 8 Poin',
-                            'Total of 9' => 'Total of 9 Poin',
-                            'Total of 10' => 'Total of 10 Poin',
-                        ];
-                        $firstToOptions = [
-                            'First to 2' => 'First to 2 Poin',
-                            'First to 3' => 'First to 3 Poin',
-                            'First to 4' => 'First to 4 Poin',
-                            'First to 5' => 'First to 5 Poin',
-                            'First to 6' => 'First to 6 Poin',
-                            'First to 7' => 'First to 7 Poin',
-                            'First to 8' => 'First to 8 Poin',
-                            'First to 9' => 'First to 9 Poin',
-                            'First to 10' => 'First to 10 Poin',
-                        ];
-                        $legacyOptions = [
-                            'First to 11' => 'First to 11 Poin',
-                            'First to 15' => 'First to 15 Poin',
-                            'First to 21' => 'First to 21 Poin',
-                        ];
-                        $scoringLabels = array_merge($totalOfOptions, $firstToOptions, $legacyOptions);
-                        $currScoringLabel = $scoringLabels[$currScoring] ?? 'Total of 3 Poin';
+                        $currScoring = old('scoring_system', 'Standard 6');
+                        $scoringOptionGroups = \App\Services\Scoring\ScoringService::getScoringOptionGroups();
+                        $scoringLabels = array_merge(...array_values($scoringOptionGroups));
+                        $currScoringLabel = $scoringLabels[$currScoring] ?? 'Standar · 6 Game · Tie-break';
                     @endphp
                     <input type="hidden" name="scoring_system" id="scoringSystemInput" value="{{ $currScoring }}">
                     <div class="relative">
@@ -293,10 +268,11 @@
                             class="hidden absolute left-0 right-0 top-full mt-1.5 z-50 bg-white/95 backdrop-blur-xl border border-slate-200/90 rounded-2xl shadow-xl p-1.5 space-y-1 animate-in fade-in zoom-in-95 duration-150 max-h-64 overflow-y-auto"
                             onclick="event.stopPropagation()"
                         >
-                            <div class="px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-400 border-b border-slate-100 mb-1">
-                                Sistem Rotasi Poin (Total of X)
+                            @foreach($scoringOptionGroups as $scoringGroupLabel => $scoringGroupOptions)
+                            <div class="px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-400 border-b border-slate-100 {{ $loop->first ? 'mb-1' : 'mt-2 mb-1' }}">
+                                {{ $scoringGroupLabel }}
                             </div>
-                            @foreach($totalOfOptions as $sVal => $sLabel)
+                            @foreach($scoringGroupOptions as $sVal => $sLabel)
                                 <button
                                     type="button"
                                     onclick="selectScheduleOption('scoringSystem', '{{ $sVal }}', '{{ $sLabel }}', onFormatOrScoringChanged)"
@@ -306,19 +282,6 @@
                                     <span>{{ $sLabel }}</span>
                                 </button>
                             @endforeach
-
-                            <div class="px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-400 border-b border-slate-100 mt-2 mb-1">
-                                Sistem Game (First to X)
-                            </div>
-                            @foreach($firstToOptions as $sVal => $sLabel)
-                                <button
-                                    type="button"
-                                    onclick="selectScheduleOption('scoringSystem', '{{ $sVal }}', '{{ $sLabel }}', onFormatOrScoringChanged)"
-                                    class="scoringSystem-item-btn w-full px-3 py-2 rounded-xl text-left text-xs font-semibold transition-all flex items-center justify-between cursor-pointer {{ $currScoring === $sVal ? 'bg-[#EBF8D8] text-[#063B00] font-bold border border-[#063B00]/15' : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900' }}"
-                                    data-val="{{ $sVal }}"
-                                >
-                                    <span>{{ $sLabel }}</span>
-                                </button>
                             @endforeach
                         </div>
                     </div>
@@ -2190,7 +2153,7 @@
     function onFormatOrScoringChanged() {
         const formatInput = document.querySelector('input[name="format"]:checked')?.value || 'Americano';
         const scoringInput = document.getElementById('scoringSystemInput');
-        const scoringSystem = scoringInput ? scoringInput.value : 'Total of 3';
+        const scoringSystem = scoringInput ? scoringInput.value : 'Standard 6';
         const isFirstTo = scoringSystem.toLowerCase().startsWith('first to');
         const isTeamAmericano = formatInput.toLowerCase().includes('team');
 
