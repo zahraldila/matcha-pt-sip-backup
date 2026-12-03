@@ -99,6 +99,8 @@ return [
             'sslmode' => env('DB_SSLMODE', 'prefer'),
             'options' => [
                 PDO::ATTR_EMULATE_PREPARES => true,
+                // shortcut: reuses connections so the slow VPS DNS lookup runs once per php-fpm worker, not per request; set DB_PERSISTENT=false once the VPS resolver is fixed.
+                PDO::ATTR_PERSISTENT => env('DB_PERSISTENT', true),
             ],
         ],
 
