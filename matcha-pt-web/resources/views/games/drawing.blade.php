@@ -102,18 +102,10 @@
         </div>
 
         <div class="flex items-center gap-2.5">
-            @if(($canRedrawRound ?? false) && ($isHost ?? false))
-                <button id="shuffleBtn" onclick="runDrawingAnimation()" class="px-4 py-2 rounded-xl bg-white/80 hover:bg-white border border-slate-200/80 text-slate-800 font-semibold text-xs shadow-xs transition-all flex items-center gap-1.5 hover:border-[#063B00] cursor-pointer">
-                    <i class="fa-solid fa-arrows-rotate text-slate-500" id="shuffleIcon"></i> Undi Ulang Ronde Ini
-                </button>
-            @elseif($isLocked ?? false)
+            @if(($isLocked ?? false) && ! ($canRedrawRound ?? false))
                 <span class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 text-xs font-bold shadow-2xs" title="Pertandingan sudah dimulai, jadwal tim tidak dapat diacak ulang">
                     <i class="fa-solid fa-lock text-amber-600"></i> Tim Terkunci (Match Berjalan)
                 </span>
-            @elseif($isHost ?? false)
-                <button id="shuffleBtn" onclick="runDrawingAnimation()" class="px-4 py-2 rounded-xl bg-white/80 hover:bg-white border border-slate-200/80 text-slate-800 font-semibold text-xs shadow-xs transition-all flex items-center gap-1.5 hover:border-[#063B00] cursor-pointer">
-                    <i class="fa-solid fa-arrows-rotate text-slate-500" id="shuffleIcon"></i> Acak Ulang Jadwal
-                </button>
             @endif
         </div>
     </div>
@@ -737,6 +729,16 @@
                 </div>
 
                 <!-- CTA Button to Live Scoring / Lock Drawing -->
+                @php
+                    $showShuffleBtn = ($isHost ?? false) && (! ($isLocked ?? false) || ($canRedrawRound ?? false));
+                    $shuffleBtnTitle = ($isLocked ?? false) ? 'Undi Ulang Ronde Ini' : 'Acak Ulang Jadwal';
+                @endphp
+                <div class="flex items-stretch gap-2">
+                @if($showShuffleBtn)
+                    <button type="button" id="shuffleBtn" onclick="runDrawingAnimation()" title="{{ $shuffleBtnTitle }}" class="shrink-0 px-3.5 py-3.5 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 font-bold text-xs shadow-xs transition-all flex items-center gap-1.5 hover:border-[#063B00] cursor-pointer">
+                        <i class="fa-solid fa-arrows-rotate text-slate-500" id="shuffleIcon"></i> {{ ($isLocked ?? false) ? 'Undi Ulang' : 'Acak Ulang' }}
+                    </button>
+                @endif
                 @if($isLocked ?? false)
                     @php
                         $targetRoundStat = $roundStatus[$activeRoundNum] ?? 'ready';
@@ -744,11 +746,11 @@
                             ? "Buka Rekap / Skor {$unitLabel} {$activeRoundNum}"
                             : "Mulai Scoring Live {$unitLabel} {$activeRoundNum}";
                     @endphp
-                    <a id="ctaLiveBtn" onclick="onHostOpenScoring(event)" href="{{ route('scoring.live', ['id' => $game['id'], 'format' => $game['match_format'] ?? 'Americano', 'round' => 'round_'.$activeRoundNum]) }}" class="block text-center py-3.5 rounded-2xl bg-[#063B00] hover:bg-[#042a00] text-white font-extrabold text-xs shadow-md transition-all hover:scale-[1.01] active:scale-95">
+                    <a id="ctaLiveBtn" onclick="onHostOpenScoring(event)" href="{{ route('scoring.live', ['id' => $game['id'], 'format' => $game['match_format'] ?? 'Americano', 'round' => 'round_'.$activeRoundNum]) }}" class="flex-1 block text-center py-3.5 rounded-2xl bg-[#063B00] hover:bg-[#042a00] text-white font-extrabold text-xs shadow-md transition-all hover:scale-[1.01] active:scale-95">
                         <i class="fa-solid fa-play mr-1.5 text-[#A8E63A]"></i> <span id="ctaLiveText">{{ $initialCtaLabel }}</span> <i class="fa-solid fa-arrow-right text-[10px] text-[#A8E63A] ml-1"></i>
                     </a>
                 @elseif($isHost ?? false)
-                    <form method="POST" action="{{ route('games.lock', $game['id']) }}" class="block" id="formLockDrawing">
+                    <form method="POST" action="{{ route('games.lock', $game['id']) }}" class="flex-1 block" id="formLockDrawing">
                         @csrf
                         <input type="hidden" name="format" value="{{ $game['match_format'] ?? 'Americano' }}">
                         <input type="hidden" name="round" id="lockRoundInput" value="round_{{ $activeRoundNum }}">
@@ -761,6 +763,7 @@
                         <i class="fa-solid fa-eye mr-1"></i> Mode Penonton: drawing hanya dapat dilihat
                     </div>
                 @endif
+                </div>
             </div>
         </div>
     </div>
