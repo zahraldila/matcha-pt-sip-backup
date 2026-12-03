@@ -2922,6 +2922,10 @@
 
         if (!st.saveWorker) {
             st.saveWorker = setTimeout(() => {
+                st.saveWorker = null;
+                // One batch in flight at a time: parallel batches race on a slow server. saveScoreBatch drains the rest when it finishes.
+                if (st.inFlightQueue && st.inFlightQueue.length > 0) return;
+
                 const batchEvents = [...st.saveQueue];
                 st.saveQueue = [];
                 st.inFlightQueue = batchEvents;
@@ -2932,7 +2936,6 @@
                     localStorage.setItem(`matcha_queue_${GAME_ID}_${st.matchKey}`, JSON.stringify([...st.inFlightQueue, ...st.saveQueue]));
                 } catch(e) {}
 
-                st.saveWorker = null;
                 if (batchEvents.length > 0) {
                     saveScoreBatch(cIdx, batchEvents).catch(e => console.warn(e));
                 }
@@ -3209,6 +3212,8 @@
                 
                 if (st.pendingSaves === 0) {
                     st.localVersion = Math.max(st.localVersion || 0, st.serverVersion || 0);
+                } else if (!st.saveWorker) {
+                    queueScoreSave(cIdx, null, null, null, 'retry_drain');
                 }
 
                 if (getTotalPendingSaves() === 0 && (currentNetworkState === 'slow' || currentNetworkState === 'offline')) {

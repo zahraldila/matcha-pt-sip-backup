@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Middleware\RoleMiddleware;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -23,6 +24,17 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
         );
+
+        // A busy lock means nothing was written yet, so the client can safely retry.
+        $exceptions->render(function (LockTimeoutException $e, Request $request) {
+            if ($request->is('api/*') || $request->expectsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'retryable' => true,
+                    'message' => 'Server sedang memproses skor lain. Mencoba lagi...',
+                ], 409);
+            }
+        });
 
         $exceptions->render(function (TokenMismatchException $e, Request $request) {
             if ($request->is('api/*') || $request->expectsJson()) {

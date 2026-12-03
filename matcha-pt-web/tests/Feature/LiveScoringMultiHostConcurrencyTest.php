@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Court;
 use App\Models\Player;
+use App\Models\Score;
 use App\Models\SessionModel;
 use App\Models\Sport;
 use App\Models\User;
@@ -536,6 +537,63 @@ class LiveScoringMultiHostConcurrencyTest extends TestCase
             ]);
 
         $this->assertEquals('15', $res2->json('saved.point_display_a'));
+    }
+
+    public function test_busy_score_lock_returns_retryable_409_without_saving(): void
+    {
+        [$session, $hostUser] = $this->createTestSession(1);
+
+        $heldLock = Cache::lock("scoring.update.{$session->session_id}.round_1_court_1", 60);
+        $this->assertTrue($heldLock->get());
+
+        try {
+            $res = $this->actingAs($hostUser)->postJson(route('scoring.update-score'), [
+                'game_id' => $session->session_id,
+                'round' => 'round_1',
+                'match_key' => 'round_1_court_1',
+                'court' => 1,
+                'client_id' => 'client_host_A',
+                'client_seq' => 1,
+                'event_id' => 'evt_lock_busy',
+                'action' => 'add_point',
+                'point_won_by' => 'A',
+                'base_version' => 0,
+            ]);
+        } finally {
+            $heldLock->release();
+        }
+
+        $res->assertStatus(409)->assertJson(['retryable' => true]);
+        $this->assertNull(Cache::get("scoring.game_{$session->session_id}.round_1_court_1"));
+    }
+
+    public function test_snapshot_save_never_overwrites_event_log_rows(): void
+    {
+        [$session, $hostUser] = $this->createTestSession(1);
+
+        $payload = fn (string $eventId, int $seq, int $baseVersion) => [
+            'game_id' => $session->session_id,
+            'round' => 'round_1',
+            'match_key' => 'round_1_court_1',
+            'court' => 1,
+            'client_id' => 'client_host_A',
+            'client_seq' => $seq,
+            'event_id' => $eventId,
+            'action' => 'add_point',
+            'point_won_by' => 'A',
+            'base_version' => $baseVersion,
+        ];
+
+        $this->actingAs($hostUser)->postJson(route('scoring.update-score'), $payload('evt_first', 1, 0))->assertOk();
+
+        $eventLog = Score::where('status_score', 'EventLog')->where('last_event_id', 'evt_first')->firstOrFail();
+        // Leave only the EventLog row so a loose (match_id, set_number) lookup would pick it.
+        Score::where('match_id', $eventLog->match_id)->where('status_score', '!=', 'EventLog')->delete();
+
+        $this->actingAs($hostUser)->postJson(route('scoring.update-score'), $payload('evt_second', 2, 1))->assertOk();
+
+        $this->assertSame('EventLog', $eventLog->fresh()->status_score);
+        $this->assertSame('evt_first', $eventLog->fresh()->last_event_id);
     }
 
     /**

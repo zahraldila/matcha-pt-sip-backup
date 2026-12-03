@@ -762,7 +762,8 @@ class ScoringController extends Controller
 
         // Serialize cache read/compare/write so concurrent requests cannot overwrite a newer snapshot.
         $tLockStart = microtime(true);
-        $scoreLock = Cache::lock("scoring.update.{$gameId}.{$matchKey}", 10);
+        // TTL must outlive the slowest request (each DB round trip can take seconds), or a second request slips in on a stale base.
+        $scoreLock = Cache::lock("scoring.update.{$gameId}.{$matchKey}", 60);
         $scoreLock->block(5);
         $tLockAcquired = microtime(true);
         $lockWaitMs = round(($tLockAcquired - $tLockStart) * 1000, 2);
@@ -1179,9 +1180,10 @@ class ScoringController extends Controller
                                 [
                                     'match_id' => $match->match_id,
                                     'set_number' => $setNumber,
+                                    // game_number 1 is the snapshot row; without it this can overwrite an EventLog row of the same set.
+                                    'game_number' => 1,
                                 ],
                                 [
-                                    'game_number' => 1,
                                     'point_score_a' => (string) ($scorePayload['point_display_a'] ?? '0'),
                                     'point_score_b' => (string) ($scorePayload['point_display_b'] ?? '0'),
                                     'game_score_a' => (int) ($scorePayload['games_a'] ?? 0),
@@ -1257,8 +1259,9 @@ class ScoringController extends Controller
             }
 
             // 2. Simpan ke Cache hanya setelah DB commit berhasil (dilindungi sessionLock agar multi-court tidak saling menimpa)
-            $sessionLock = Cache::lock("scoring.session.{$gameId}", 5);
-            $sessionLock->block(3);
+            $sessionLock = Cache::lock("scoring.session.{$gameId}", 30);
+            // The DB is already committed: write the cache even without the lock, or a retry would replay these events.
+            $hasSessionLock = rescue(fn () => $sessionLock->block(5), false, false);
             try {
                 $scores = Cache::get($cacheKey, []);
                 $scores[$matchKey] = $scorePayload;
@@ -1284,7 +1287,9 @@ class ScoringController extends Controller
                     }
                 }
             } finally {
-                $sessionLock->release();
+                if ($hasSessionLock) {
+                    $sessionLock->release();
+                }
             }
             $tCacheDone = microtime(true);
             $cacheMs = round(($tCacheDone - $tDbDone) * 1000, 2);
@@ -1779,9 +1784,9 @@ class ScoringController extends Controller
                         [
                             'match_id' => $match->match_id,
                             'set_number' => $setNumber,
+                            'game_number' => 1,
                         ],
                         [
-                            'game_number' => 1,
                             'point_score_a' => (string) ($scorePayload['point_display_a'] ?? '0'),
                             'point_score_b' => (string) ($scorePayload['point_display_b'] ?? '0'),
                             'game_score_a' => (int) ($scorePayload['games_a'] ?? 0),
@@ -1870,8 +1875,9 @@ class ScoringController extends Controller
             }
 
             // 3. Simpan ke Cache setelah DB commit berhasil
-            $sessionLock = Cache::lock("scoring.session.{$gameId}", 5);
-            $sessionLock->block(3);
+            $sessionLock = Cache::lock("scoring.session.{$gameId}", 30);
+            // The DB is already committed: write the cache even without the lock.
+            $hasSessionLock = rescue(fn () => $sessionLock->block(5), false, false);
             try {
                 $scores = Cache::get($cacheKey, []);
                 $scores[$matchKey] = $scorePayload;
@@ -1889,7 +1895,9 @@ class ScoringController extends Controller
                 Cache::put($cacheKey, $scores, now()->addHours(4));
                 Cache::put("scoring.game_{$gameId}.{$matchKey}", $scorePayload, now()->addHours(4));
             } finally {
-                $sessionLock->release();
+                if ($hasSessionLock) {
+                    $sessionLock->release();
+                }
             }
         } catch (\Throwable $e) {
             Log::error("[Stop Match Error] [{$correlationId}] {$e->getMessage()}", [
