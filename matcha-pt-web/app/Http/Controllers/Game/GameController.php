@@ -18,6 +18,7 @@ use App\Services\BookingService;
 use App\Services\Drawing\AmericanoService;
 use App\Services\Drawing\TeamAmericanoService;
 use App\Services\MatchaDummyDataService;
+use App\Services\SchemaCache;
 use App\Services\Scoring\ScoringService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -26,7 +27,6 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 
 class GameController extends Controller
@@ -614,7 +614,7 @@ class GameController extends Controller
                 'jumlah_pemain' => (string) count($request->players),
                 'jenis_permainan' => $jenisPermainan,
             ]);
-            if (Schema::hasColumn('tb_session', 'rank_by')) {
+            if (SchemaCache::hasColumn('tb_session', 'rank_by')) {
                 $session->update(['rank_by' => $request->input('rank_by', 'point')]);
             }
 
@@ -1033,7 +1033,7 @@ class GameController extends Controller
         }
 
         $hasDrawingStarted = in_array(strtolower($dbSession->status_session ?? ''), ['in progress', 'in_progress', 'live', 'playing', 'finished', 'completed', 'selesai']);
-        if (! $hasDrawingStarted && Schema::hasTable('tb_match') && Schema::hasTable('tb_drawing')) {
+        if (! $hasDrawingStarted && SchemaCache::hasTable('tb_match') && SchemaCache::hasTable('tb_drawing')) {
             try {
                 $hasDrawingStarted = GameMatch::whereHas('drawing', function ($q) use ($dbSession) {
                     $q->where('session_id', $dbSession->session_id);
@@ -1294,7 +1294,7 @@ class GameController extends Controller
         $isHost = Auth::check() && ((int) Auth::user()->user_id === (int) $dbSession->host_user_id);
 
         $hasDrawingStarted = in_array(strtolower($dbSession->status_session ?? ''), ['in progress', 'in_progress', 'live', 'playing', 'finished', 'completed', 'selesai']);
-        if (! $hasDrawingStarted && Schema::hasTable('tb_match') && Schema::hasTable('tb_drawing')) {
+        if (! $hasDrawingStarted && SchemaCache::hasTable('tb_match') && SchemaCache::hasTable('tb_drawing')) {
             try {
                 $hasDrawingStarted = GameMatch::whereHas('drawing', function ($q) use ($dbSession) {
                     $q->where('session_id', $dbSession->session_id);
@@ -1550,7 +1550,7 @@ class GameController extends Controller
                 // Fallback rekonstruksi jika match masa depan belum lengkap di tb_match
                 $effectiveRound = 1;
                 try {
-                    if (Schema::hasTable('tb_drawing') && Schema::hasTable('tb_match')) {
+                    if (SchemaCache::hasTable('tb_drawing') && SchemaCache::hasTable('tb_match')) {
                         $drawingRecord = Drawing::where('session_id', $dbSession->session_id)->first();
                         if ($drawingRecord) {
                             $maxNomor = GameMatch::where('drawing_id', $drawingRecord->drawing_id)
@@ -1564,7 +1564,7 @@ class GameController extends Controller
                             }
                         }
                     }
-                    if (Schema::hasColumn('tb_session', 'active_round') && ! empty($dbSession->active_round)) {
+                    if (SchemaCache::hasColumn('tb_session', 'active_round') && ! empty($dbSession->active_round)) {
                         $sessRound = (int) preg_replace('/[^0-9]/', '', (string) $dbSession->active_round);
                         if ($sessRound > 0) {
                             $effectiveRound = max($effectiveRound, $sessRound);
@@ -1669,7 +1669,7 @@ class GameController extends Controller
 
                 // Broadcast shuffled drawing to all connected spectators/players via Supabase Realtime
                 if ($request->has('shuffle') || $request->has('seed')) {
-                    $this->broadcastDrawingShuffledRealtime((int) $game['id'], $drawingData, $rounds, $participantsMap ?? []);
+                    defer(fn () => $this->broadcastDrawingShuffledRealtime((int) $game['id'], $drawingData, $rounds, $participantsMap ?? []));
                 }
             } else {
                 // Ensure initial drawing schedule is also cached if first viewed by a non-host
@@ -1850,7 +1850,7 @@ class GameController extends Controller
                 $drawing->save();
             }
             // Broadcast lock event via Supabase Realtime
-            $this->broadcastDrawingLockedRealtime((int) $id, $format);
+            defer(fn () => $this->broadcastDrawingLockedRealtime((int) $id, $format));
         } catch (\Throwable $e) {
             throw $e;
         }
@@ -2090,24 +2090,24 @@ class GameController extends Controller
 
     private function deleteSessionPermanently(SessionModel $session): string
     {
-        if (Schema::hasTable('tb_kudos')) {
+        if (SchemaCache::hasTable('tb_kudos')) {
             Kudos::where('session_id', $session->session_id)->delete();
         }
 
-        if (Schema::hasTable('tb_drawing')) {
+        if (SchemaCache::hasTable('tb_drawing')) {
             $drawingIds = Drawing::where('session_id', $session->session_id)->pluck('drawing_id');
 
             if ($drawingIds->isNotEmpty()) {
-                if (Schema::hasTable('tb_drawing_participant')) {
+                if (SchemaCache::hasTable('tb_drawing_participant')) {
                     DB::table('tb_drawing_participant')->whereIn('drawing_id', $drawingIds)->delete();
                 }
 
-                if (Schema::hasTable('tb_match')) {
+                if (SchemaCache::hasTable('tb_match')) {
                     $matchIds = GameMatch::whereIn('drawing_id', $drawingIds)->pluck('match_id');
 
                     if ($matchIds->isNotEmpty()) {
                         foreach (['tb_match_participant', 'tb_match_score', 'tb_score', 'tb_playing_history'] as $table) {
-                            if (Schema::hasTable($table)) {
+                            if (SchemaCache::hasTable($table)) {
                                 DB::table($table)->whereIn('match_id', $matchIds)->delete();
                             }
                         }

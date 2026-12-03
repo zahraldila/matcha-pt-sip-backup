@@ -14,6 +14,7 @@ use App\Models\Score;
 use App\Models\SessionModel;
 use App\Services\Drawing\AmericanoService;
 use App\Services\Drawing\TeamAmericanoService;
+use App\Services\SchemaCache;
 use App\Services\Scoring\ScoringService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -22,7 +23,6 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class ScoringController extends Controller
@@ -111,7 +111,7 @@ class ScoringController extends Controller
                 'updated_at' => now()->toDateTimeString(),
             ]);
             Cache::put($cacheKey, $savedScores, now()->addHours(4));
-            $this->broadcastRoundAdvancedRealtime((int) $game['id'], $sessionActiveRound, $activeRound);
+            defer(fn () => $this->broadcastRoundAdvancedRealtime((int) $game['id'], $sessionActiveRound, $activeRound));
         }
 
         // Tandai bahwa scoring untuk ronde ini telah resmi dibuka oleh Host & broadcast ke pemain di Drawing
@@ -123,7 +123,7 @@ class ScoringController extends Controller
                 ]);
                 Cache::put($cacheKey, $savedScores, now()->addHours(4));
             }
-            $this->broadcastScoringOpenedRealtime((int) $game['id'], $activeRound);
+            defer(fn () => $this->broadcastScoringOpenedRealtime((int) $game['id'], $activeRound));
         }
 
         // Bangun konteks match (tim A, tim B, istirahat, court_name, matches) untuk round aktif & court
@@ -1297,7 +1297,7 @@ class ScoringController extends Controller
 
         // 4. Broadcast Realtime dijalankan DI LUAR LOCK secara non-blocking agar tidak menahan response client
         $broadcastTask = function () use ($gameId, $matchKey, $scorePayload) {
-            $this->broadcastScoreUpdateRealtime($gameId, $matchKey, $scorePayload);
+            defer(fn () => $this->broadcastScoreUpdateRealtime($gameId, $matchKey, $scorePayload));
         };
 
         if (app()->runningUnitTests()) {
@@ -1701,29 +1701,29 @@ class ScoringController extends Controller
                     $match->hasil_pertandingan = $matchSummary;
                     $match->winner_team = null;
                     $match->waktu_selesai = now();
-                    if (Schema::hasColumn('tb_match', 'version')) {
+                    if (SchemaCache::hasColumn('tb_match', 'version')) {
                         $match->version = $newVersion;
                     }
-                    if (Schema::hasColumn('tb_match', 'last_event_id')) {
+                    if (SchemaCache::hasColumn('tb_match', 'last_event_id')) {
                         $match->last_event_id = $eventId;
                     }
 
-                    if (Schema::hasColumn('tb_match', 'stop_type')) {
+                    if (SchemaCache::hasColumn('tb_match', 'stop_type')) {
                         $match->stop_type = $stopType;
                     }
-                    if (Schema::hasColumn('tb_match', 'stop_reason')) {
+                    if (SchemaCache::hasColumn('tb_match', 'stop_reason')) {
                         $match->stop_reason = $reason;
                     }
-                    if (Schema::hasColumn('tb_match', 'stopped_by_user_id')) {
+                    if (SchemaCache::hasColumn('tb_match', 'stopped_by_user_id')) {
                         $match->stopped_by_user_id = Auth::id();
                     }
-                    if (Schema::hasColumn('tb_match', 'stopped_at')) {
+                    if (SchemaCache::hasColumn('tb_match', 'stopped_at')) {
                         $match->stopped_at = now();
                     }
-                    if (Schema::hasColumn('tb_match', 'withdrawn_player_ids')) {
+                    if (SchemaCache::hasColumn('tb_match', 'withdrawn_player_ids')) {
                         $match->withdrawn_player_ids = json_encode($withdrawnPlayerIds);
                     }
-                    if (Schema::hasColumn('tb_match', 'player_notes')) {
+                    if (SchemaCache::hasColumn('tb_match', 'player_notes')) {
                         $roundNum = 1;
                         if (preg_match('/(\d+)/', $round, $rm)) {
                             $roundNum = (int) $rm[1];
@@ -1817,19 +1817,19 @@ class ScoringController extends Controller
                     ]);
 
                     // Perbarui status partisipasi pemain di tb_session_player jika kolom tersedia
-                    if (($isWithdraw || $isPause) && ! empty($withdrawnPlayerIds) && Schema::hasTable('tb_session_player')) {
+                    if (($isWithdraw || $isPause) && ! empty($withdrawnPlayerIds) && SchemaCache::hasTable('tb_session_player')) {
                         foreach ($withdrawnPlayerIds as $wPlayerId) {
                             $updateData = [];
-                            if (Schema::hasColumn('tb_session_player', 'status')) {
+                            if (SchemaCache::hasColumn('tb_session_player', 'status')) {
                                 $updateData['status'] = $isPause ? 'resting' : 'withdrawn';
                             }
-                            if (Schema::hasColumn('tb_session_player', 'withdrawn_at')) {
+                            if (SchemaCache::hasColumn('tb_session_player', 'withdrawn_at')) {
                                 $updateData['withdrawn_at'] = now();
                             }
-                            if (Schema::hasColumn('tb_session_player', 'withdrawn_reason')) {
+                            if (SchemaCache::hasColumn('tb_session_player', 'withdrawn_reason')) {
                                 $updateData['withdrawn_reason'] = $playerReasons[$wPlayerId] ?? $reason;
                             }
-                            if (Schema::hasColumn('tb_session_player', 'withdrawn_match_id')) {
+                            if (SchemaCache::hasColumn('tb_session_player', 'withdrawn_match_id')) {
                                 $updateData['withdrawn_match_id'] = $match->match_id;
                             }
                             if (! empty($updateData)) {
@@ -1909,9 +1909,9 @@ class ScoringController extends Controller
         }
 
         // 4. Broadcast Realtime di luar lock
-        $this->broadcastScoreUpdateRealtime($gameId, $matchKey, $scorePayload);
+        defer(fn () => $this->broadcastScoreUpdateRealtime($gameId, $matchKey, $scorePayload));
         if ($scheduleAdjusted && isset($adjustedSchedule['rounds'])) {
-            $this->broadcastDrawingShuffledRealtime($gameId, $adjustedSchedule['drawingData'] ?? [], $adjustedSchedule['rounds']);
+            defer(fn () => $this->broadcastDrawingShuffledRealtime($gameId, $adjustedSchedule['drawingData'] ?? [], $adjustedSchedule['rounds']));
         }
 
         $hasInsufficient = ! empty($adjustedScheduleSummary['insufficient']);
@@ -1993,7 +1993,7 @@ class ScoringController extends Controller
         $playerName = $player ? $player->nama : "Pemain #{$playerId}";
 
         // 0. Withdrawn tidak dapat diaktifkan melalui endpoint resume
-        if (Schema::hasTable('tb_session_player')) {
+        if (SchemaCache::hasTable('tb_session_player')) {
             $sessionPlayer = DB::table('tb_session_player')
                 ->where('session_id', $session->session_id)
                 ->where('player_id', $playerId)
@@ -2008,18 +2008,18 @@ class ScoringController extends Controller
         }
 
         // 1. Update tb_session_player: status = 'active'
-        if (Schema::hasTable('tb_session_player')) {
+        if (SchemaCache::hasTable('tb_session_player')) {
             $updateData = [];
-            if (Schema::hasColumn('tb_session_player', 'status')) {
+            if (SchemaCache::hasColumn('tb_session_player', 'status')) {
                 $updateData['status'] = 'active';
             }
-            if (Schema::hasColumn('tb_session_player', 'withdrawn_at')) {
+            if (SchemaCache::hasColumn('tb_session_player', 'withdrawn_at')) {
                 $updateData['withdrawn_at'] = null;
             }
-            if (Schema::hasColumn('tb_session_player', 'withdrawn_reason')) {
+            if (SchemaCache::hasColumn('tb_session_player', 'withdrawn_reason')) {
                 $updateData['withdrawn_reason'] = null;
             }
-            if (Schema::hasColumn('tb_session_player', 'withdrawn_match_id')) {
+            if (SchemaCache::hasColumn('tb_session_player', 'withdrawn_match_id')) {
                 $updateData['withdrawn_match_id'] = null;
             }
             if (! empty($updateData)) {
@@ -2073,7 +2073,7 @@ class ScoringController extends Controller
 
         // 5. Broadcast perubahan drawing ke seluruh client
         if (isset($adjusted['rounds'])) {
-            $this->broadcastDrawingShuffledRealtime($gameId, $adjusted['drawingData'] ?? [], $adjusted['rounds']);
+            defer(fn () => $this->broadcastDrawingShuffledRealtime($gameId, $adjusted['drawingData'] ?? [], $adjusted['rounds']));
         }
 
         return response()->json([
@@ -2285,7 +2285,7 @@ class ScoringController extends Controller
 
         // Broadcast Realtime ke drawing
         if (isset($adjusted['rounds'])) {
-            $this->broadcastDrawingShuffledRealtime($gameId, $adjusted['drawingData'] ?? [], $adjusted['rounds']);
+            defer(fn () => $this->broadcastDrawingShuffledRealtime($gameId, $adjusted['drawingData'] ?? [], $adjusted['rounds']));
         }
 
         $actionMessage = match ($action) {
@@ -2540,7 +2540,7 @@ class ScoringController extends Controller
         Cache::put($cacheKey, $savedScores, now()->addHours(4));
 
         // 3b. Simpan transisi ke database jika kolom persisten tersedia
-        if (Schema::hasColumn('tb_session', 'active_round')) {
+        if (SchemaCache::hasColumn('tb_session', 'active_round')) {
             try {
                 DB::table('tb_session')
                     ->where('session_id', $gameId)
@@ -2551,7 +2551,7 @@ class ScoringController extends Controller
         }
 
         // 4. Broadcast perpindahan ronde ke seluruh penonton/player via Supabase Realtime
-        $this->broadcastRoundAdvancedRealtime($gameId, $currentRound, $nextRound);
+        defer(fn () => $this->broadcastRoundAdvancedRealtime($gameId, $currentRound, $nextRound));
 
         if ($request->input('redirect_to') === 'live') {
             return redirect()->route('scoring.live', [
@@ -2791,10 +2791,10 @@ class ScoringController extends Controller
                     if ($isStopped) {
                         $match->status_match = 'Stopped';
                         $match->hasil_pertandingan = "Dihentikan: {$gamesA} - {$gamesB}".(! empty($prev['stop_reason']) ? " ({$prev['stop_reason']})" : '');
-                        if (! empty($prev['stop_reason']) && Schema::hasColumn('tb_match', 'stop_reason')) {
+                        if (! empty($prev['stop_reason']) && SchemaCache::hasColumn('tb_match', 'stop_reason')) {
                             $match->stop_reason = $prev['stop_reason'];
                         }
-                        if (! empty($prev['stop_type']) && Schema::hasColumn('tb_match', 'stop_type')) {
+                        if (! empty($prev['stop_type']) && SchemaCache::hasColumn('tb_match', 'stop_type')) {
                             $match->stop_type = $prev['stop_type'];
                         }
                     } else {
@@ -2950,7 +2950,7 @@ class ScoringController extends Controller
         }
 
         // Broadcast penyelesaian sesi pertandingan ke seluruh penonton/player
-        $this->broadcastSessionFinishedRealtime($gameId, route('scoring.recap', $gameId));
+        defer(fn () => $this->broadcastSessionFinishedRealtime($gameId, route('scoring.recap', $gameId)));
 
         return redirect()
             ->route('scoring.recap', $gameId)
@@ -3653,7 +3653,7 @@ class ScoringController extends Controller
                 } elseif ($hasScheduleAdjusted) {
                     $effectiveRound = 1;
                     try {
-                        if (Schema::hasTable('tb_drawing') && Schema::hasTable('tb_match')) {
+                        if (SchemaCache::hasTable('tb_drawing') && SchemaCache::hasTable('tb_match')) {
                             $drawingRecord = Drawing::where('session_id', $dbSession->session_id)->first();
                             if ($drawingRecord) {
                                 $maxNomor = GameMatch::where('drawing_id', $drawingRecord->drawing_id)
@@ -3667,7 +3667,7 @@ class ScoringController extends Controller
                                 }
                             }
                         }
-                        if (Schema::hasColumn('tb_session', 'active_round') && ! empty($dbSession->active_round)) {
+                        if (SchemaCache::hasColumn('tb_session', 'active_round') && ! empty($dbSession->active_round)) {
                             $sessRound = (int) preg_replace('/[^0-9]/', '', (string) $dbSession->active_round);
                             if ($sessRound > 0) {
                                 $effectiveRound = max($effectiveRound, $sessRound);
@@ -4286,7 +4286,7 @@ class ScoringController extends Controller
         $playerNotes = is_array($rawPlayerNotes) ? $rawPlayerNotes : (json_decode((string) $rawPlayerNotes, true) ?: []);
         $playersById = Player::whereIn('player_id', $playerIds)->get(['player_id', 'nama'])->keyBy('player_id');
         $sessionReasons = [];
-        if (Schema::hasTable('tb_session_player') && Schema::hasColumn('tb_session_player', 'withdrawn_reason')) {
+        if (SchemaCache::hasTable('tb_session_player') && SchemaCache::hasColumn('tb_session_player', 'withdrawn_reason')) {
             $sessionReasons = DB::table('tb_session_player')
                 ->where('session_id', $sessionId)
                 ->whereIn('player_id', $playerIds)
@@ -4775,7 +4775,7 @@ class ScoringController extends Controller
             }
 
             // Jika skema database memiliki kolom active_round dan sudah terisi, utamakan nilai persisten ini
-            if (Schema::hasColumn('tb_session', 'active_round')) {
+            if (SchemaCache::hasColumn('tb_session', 'active_round')) {
                 $persistedActiveRound = DB::table('tb_session')->where('session_id', $gameId)->value('active_round') ?? $session->active_round;
                 if (! empty($persistedActiveRound)) {
                     return (string) $persistedActiveRound;

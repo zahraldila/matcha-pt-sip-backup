@@ -11,11 +11,11 @@ use App\Models\Score;
 use App\Models\SessionModel;
 use App\Services\Drawing\AmericanoService;
 use App\Services\Drawing\TeamAmericanoService;
+use App\Services\SchemaCache;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Schema;
 
 class ScoringService
 {
@@ -1815,7 +1815,7 @@ class ScoringService
         $completedCount = 0;
 
         $dbMatches = collect();
-        if (Schema::hasTable('tb_drawing') && Schema::hasTable('tb_match')) {
+        if (SchemaCache::hasTable('tb_drawing') && SchemaCache::hasTable('tb_match')) {
             try {
                 $drawing = Drawing::where('session_id', $gameId)->first();
                 if ($drawing) {
@@ -1922,7 +1922,7 @@ class ScoringService
         // Tentukan ronde aktif default
         $activeRoundNum = 1;
         $metaActive = $savedScores['_meta']['active_round'] ?? null;
-        if (! $metaActive && Schema::hasColumn('tb_session', 'active_round')) {
+        if (! $metaActive && SchemaCache::hasColumn('tb_session', 'active_round')) {
             $metaActive = DB::table('tb_session')->where('session_id', $gameId)->value('active_round');
         }
         if ($metaActive) {
@@ -1973,7 +1973,7 @@ class ScoringService
 
         // 1. Dari basis data tb_session_player jika kolom status tersedia
         try {
-            if (Schema::hasTable('tb_session_player') && Schema::hasColumn('tb_session_player', 'status')) {
+            if (SchemaCache::hasTable('tb_session_player') && SchemaCache::hasColumn('tb_session_player', 'status')) {
                 $dbIds = DB::table('tb_session_player')
                     ->where('session_id', $sessionId)
                     ->where('status', 'withdrawn')
@@ -1988,7 +1988,7 @@ class ScoringService
 
         // 2. Dari tb_match yang berstatus Stopped dengan withdrawn_player_ids
         try {
-            if (Schema::hasTable('tb_match') && Schema::hasTable('tb_drawing') && Schema::hasColumn('tb_match', 'withdrawn_player_ids')) {
+            if (SchemaCache::hasTable('tb_match') && SchemaCache::hasTable('tb_drawing') && SchemaCache::hasColumn('tb_match', 'withdrawn_player_ids')) {
                 $drawingIds = DB::table('tb_drawing')->where('session_id', $sessionId)->pluck('drawing_id');
                 if ($drawingIds->isNotEmpty()) {
                     $query = DB::table('tb_match')
@@ -1996,7 +1996,7 @@ class ScoringService
                         ->where('status_match', 'Stopped')
                         ->whereNotNull('withdrawn_player_ids');
 
-                    if (Schema::hasColumn('tb_match', 'stop_type')) {
+                    if (SchemaCache::hasColumn('tb_match', 'stop_type')) {
                         $query->where(function ($q) {
                             $q->whereNull('stop_type')
                                 ->orWhereNotIn('stop_type', ['temporary_pause', 'pause_players', 'keep_in_session']);
@@ -2030,7 +2030,7 @@ class ScoringService
 
         // Pemain yang berstatus active atau resting di tb_session_player secara mutlak TIDAK BOLEH dianggap withdrawn
         try {
-            if (Schema::hasTable('tb_session_player') && Schema::hasColumn('tb_session_player', 'status')) {
+            if (SchemaCache::hasTable('tb_session_player') && SchemaCache::hasColumn('tb_session_player', 'status')) {
                 $activeOrRestingIds = DB::table('tb_session_player')
                     ->where('session_id', $sessionId)
                     ->whereIn('status', ['active', 'resting'])
@@ -2060,7 +2060,7 @@ class ScoringService
 
         // 1. Dari basis data tb_session_player jika kolom status tersedia
         try {
-            if (Schema::hasTable('tb_session_player') && Schema::hasColumn('tb_session_player', 'status')) {
+            if (SchemaCache::hasTable('tb_session_player') && SchemaCache::hasColumn('tb_session_player', 'status')) {
                 $dbIds = DB::table('tb_session_player')
                     ->where('session_id', $sessionId)
                     ->where('status', 'resting')
@@ -2093,7 +2093,7 @@ class ScoringService
 
         // Pemain yang sudah kembali active atau keluar di tb_session_player tidak boleh dianggap resting
         try {
-            if (Schema::hasTable('tb_session_player') && Schema::hasColumn('tb_session_player', 'status')) {
+            if (SchemaCache::hasTable('tb_session_player') && SchemaCache::hasColumn('tb_session_player', 'status')) {
                 $nonRestingIds = DB::table('tb_session_player')
                     ->where('session_id', $sessionId)
                     ->whereIn('status', ['active', 'withdrawn'])
@@ -2117,14 +2117,14 @@ class ScoringService
     public static function getAuthoritativeDrawing($session): ?Drawing
     {
         $sessionId = ($session instanceof SessionModel) ? $session->session_id : (int) $session;
-        if (! Schema::hasTable('tb_drawing')) {
+        if (! SchemaCache::hasTable('tb_drawing')) {
             return null;
         }
 
         $query = Drawing::where('session_id', $sessionId);
 
         // 1. Jika ada kolom status_drawing dan terdapat drawing Locked, ambil yang terbaru
-        if (Schema::hasColumn('tb_drawing', 'status_drawing')) {
+        if (SchemaCache::hasColumn('tb_drawing', 'status_drawing')) {
             $locked = (clone $query)->where('status_drawing', 'Locked')->orderByDesc('drawing_id')->first();
             if ($locked) {
                 return $locked;
@@ -2132,7 +2132,7 @@ class ScoringService
         }
 
         // 2. Prioritaskan drawing yang memiliki relasi pertandingan di tb_match
-        if (Schema::hasTable('tb_match')) {
+        if (SchemaCache::hasTable('tb_match')) {
             $withMatches = (clone $query)
                 ->whereHas('matches')
                 ->orderByDesc('drawing_id')
@@ -2151,7 +2151,7 @@ class ScoringService
      */
     public static function validateMatchSession(int $matchId, int $sessionId): ?GameMatch
     {
-        if ($matchId <= 0 || ! Schema::hasTable('tb_match') || ! Schema::hasTable('tb_drawing')) {
+        if ($matchId <= 0 || ! SchemaCache::hasTable('tb_match') || ! SchemaCache::hasTable('tb_drawing')) {
             return null;
         }
 
@@ -2187,7 +2187,7 @@ class ScoringService
         }
 
         // 3. Cek rekaman tb_score
-        if (Schema::hasTable('tb_score')) {
+        if (SchemaCache::hasTable('tb_score')) {
             $hasScoreOrEvent = Score::where('match_id', $match->match_id)
                 ->where(function ($q) {
                     $q->where('game_score_a', '>', 0)
@@ -2282,7 +2282,7 @@ class ScoringService
         $sessionId = ($session instanceof SessionModel) ? $session->session_id : (int) $session;
 
         // 1. Coba baca dari match pertama pada drawing sesi ini di basis data
-        if (Schema::hasTable('tb_match') && Schema::hasTable('tb_drawing') && Schema::hasColumn('tb_match', 'player_notes')) {
+        if (SchemaCache::hasTable('tb_match') && SchemaCache::hasTable('tb_drawing') && SchemaCache::hasColumn('tb_match', 'player_notes')) {
             try {
                 $drawingIds = DB::table('tb_drawing')->where('session_id', $sessionId)->pluck('drawing_id');
                 if ($drawingIds->isNotEmpty()) {
@@ -2320,7 +2320,7 @@ class ScoringService
         $sessionId = ($session instanceof SessionModel) ? $session->session_id : (int) $session;
 
         // 1. Simpan ke database persisten tb_match
-        if (Schema::hasTable('tb_match') && Schema::hasTable('tb_drawing') && Schema::hasColumn('tb_match', 'player_notes')) {
+        if (SchemaCache::hasTable('tb_match') && SchemaCache::hasTable('tb_drawing') && SchemaCache::hasColumn('tb_match', 'player_notes')) {
             try {
                 $drawingIds = DB::table('tb_drawing')->where('session_id', $sessionId)->pluck('drawing_id');
                 if ($drawingIds->isNotEmpty()) {
@@ -2386,7 +2386,7 @@ class ScoringService
      */
     public static function saveRoundSnapshotToMatch(GameMatch $match, array $snapshot): void
     {
-        if (! Schema::hasColumn('tb_match', 'player_notes')) {
+        if (! SchemaCache::hasColumn('tb_match', 'player_notes')) {
             return;
         }
 
@@ -2445,7 +2445,7 @@ class ScoringService
 
         // 2. Cek dari database tb_match (apakah ada match yang dihentikan)
         try {
-            if (Schema::hasTable('tb_match') && Schema::hasTable('tb_drawing')) {
+            if (SchemaCache::hasTable('tb_match') && SchemaCache::hasTable('tb_drawing')) {
                 $drawingIds = DB::table('tb_drawing')->where('session_id', $sessionId)->pluck('drawing_id');
                 if ($drawingIds->isNotEmpty()) {
                     $hasStoppedMatch = DB::table('tb_match')
@@ -2467,7 +2467,7 @@ class ScoringService
 
         // 3. Cek tb_session_player (apakah ada pemain resting atau withdrawn)
         try {
-            if (Schema::hasTable('tb_session_player') && Schema::hasColumn('tb_session_player', 'status')) {
+            if (SchemaCache::hasTable('tb_session_player') && SchemaCache::hasColumn('tb_session_player', 'status')) {
                 $hasRestingOrWithdrawn = DB::table('tb_session_player')
                     ->where('session_id', $sessionId)
                     ->whereIn('status', ['resting', 'withdrawn'])
@@ -2601,7 +2601,7 @@ class ScoringService
             $authoritativeDrawing = self::getAuthoritativeDrawing($session);
 
             // 1. Jika belum ada jadwal di cache, rekonstruksi dari basis data persisten (tb_match & tb_match_participant)
-            if (empty($currentRounds) && $authoritativeDrawing && Schema::hasTable('tb_match') && Schema::hasTable('tb_match_participant')) {
+            if (empty($currentRounds) && $authoritativeDrawing && SchemaCache::hasTable('tb_match') && SchemaCache::hasTable('tb_match_participant')) {
                 $dbMatches = GameMatch::where('drawing_id', $authoritativeDrawing->drawing_id)
                     ->with(['participants.player'])
                     ->orderBy('nomor_match')
@@ -2703,7 +2703,7 @@ class ScoringService
 
             // Cari ronde terakhir yang terkunci (memiliki match Completed/Stopped, atau skor/event)
             $lastLockedRoundNumber = 0;
-            if ($authoritativeDrawing && Schema::hasTable('tb_match')) {
+            if ($authoritativeDrawing && SchemaCache::hasTable('tb_match')) {
                 $sessionCourts = $session->courts;
                 $sessionCourtCount = max(1, $sessionCourts->count());
                 $allMatches = GameMatch::where('drawing_id', $authoritativeDrawing->drawing_id)->get();
@@ -2997,7 +2997,7 @@ class ScoringService
             // Sync database untuk match masa depan (tb_match dan tb_match_participant)
             try {
                 $drawing = self::getAuthoritativeDrawing($session);
-                if ($drawing && Schema::hasTable('tb_match') && Schema::hasTable('tb_match_participant')) {
+                if ($drawing && SchemaCache::hasTable('tb_match') && SchemaCache::hasTable('tb_match_participant')) {
                     DB::transaction(function () use ($drawing, $session, $updatedRounds, $freezeUpToRound, $newScheduleVersion, $allPausedIds, $allWithdrawnIds, $allPlayers) {
                         $sessionCourts = $session->courts;
                         $sessionCourtCount = max(1, $sessionCourts->count());
@@ -3158,7 +3158,7 @@ class ScoringService
             if (! ($session instanceof SessionModel)) {
                 $session = SessionModel::with(['courts', 'players'])->find((int) $session);
             }
-            if (! $session || ! Schema::hasTable('tb_drawing') || ! Schema::hasTable('tb_match')) {
+            if (! $session || ! SchemaCache::hasTable('tb_drawing') || ! SchemaCache::hasTable('tb_match')) {
                 return null;
             }
 
@@ -3182,7 +3182,7 @@ class ScoringService
             $playersById = $allPlayers->keyBy('player_id');
 
             $allMatchIds = $matches->pluck('match_id')->toArray();
-            $participants = Schema::hasTable('tb_match_participant')
+            $participants = SchemaCache::hasTable('tb_match_participant')
                 ? MatchParticipant::whereIn('match_id', $allMatchIds)->get()->groupBy('match_id')
                 : collect();
 
