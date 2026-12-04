@@ -204,7 +204,7 @@
                     Pilih Format Pertandingan &amp; Sistem Skor
                 </label>
 
-                <!-- Pilihan Format (Americano vs Team Americano) -->
+                <!-- Pilihan Format (sama dengan wizard Game Manual) -->
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <label class="cursor-pointer">
                         <input type="radio" name="format" value="Americano" class="peer sr-only" checked onchange="onFormatOrScoringChanged()">
@@ -234,6 +234,48 @@
                                     <span class="text-[9px] font-extrabold bg-indigo-50 text-indigo-800 px-2 py-0.5 rounded-full border border-indigo-200">FIXED TEAMS</span>
                                 </div>
                                 <p class="text-[10px] text-slate-500 leading-relaxed">Setiap tim 2 orang tetap bertanding melawan seluruh tim lainnya</p>
+                            </div>
+                        </div>
+                    </label>
+
+                    <label class="cursor-pointer">
+                        <input type="radio" name="format" value="Mexicano" class="peer sr-only" onchange="onFormatOrScoringChanged()">
+                        <div class="p-3.5 rounded-2xl border border-slate-200/80 bg-slate-50/70 peer-checked:bg-gradient-to-b peer-checked:from-[#EBF8D8]/80 peer-checked:to-white peer-checked:border-[#063B00] peer-checked:shadow-sm transition-all flex items-start gap-3">
+                            <div class="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-base text-amber-700 shadow-2xs shrink-0 mt-0.5">
+                                <i class="fa-solid fa-chart-line"></i>
+                            </div>
+                            <div class="space-y-0.5 min-w-0">
+                                <h4 class="font-extrabold text-slate-900 text-xs">Mexicano</h4>
+                                <p class="text-[10px] text-slate-500 leading-relaxed">Pasangan &amp; lawan diundi berdasarkan peringkat sementara setiap ronde</p>
+                            </div>
+                        </div>
+                    </label>
+
+                    <label class="cursor-pointer">
+                        <input type="radio" name="format" value="Team Mexicano" class="peer sr-only" onchange="onFormatOrScoringChanged()">
+                        <div class="p-3.5 rounded-2xl border border-slate-200/80 bg-slate-50/70 peer-checked:bg-gradient-to-b peer-checked:from-[#EBF8D8]/80 peer-checked:to-white peer-checked:border-[#063B00] peer-checked:shadow-sm transition-all flex items-start gap-3">
+                            <div class="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-center text-base text-indigo-700 shadow-2xs shrink-0 mt-0.5">
+                                <i class="fa-solid fa-users-rectangle"></i>
+                            </div>
+                            <div class="space-y-0.5 min-w-0">
+                                <div class="flex items-center gap-1.5">
+                                    <h4 class="font-extrabold text-slate-900 text-xs">Team Mexicano</h4>
+                                    <span class="text-[9px] font-extrabold bg-indigo-50 text-indigo-800 px-2 py-0.5 rounded-full border border-indigo-200">FIXED TEAMS</span>
+                                </div>
+                                <p class="text-[10px] text-slate-500 leading-relaxed">Tim tetap, lawan diundi berdasarkan peringkat tim setiap ronde</p>
+                            </div>
+                        </div>
+                    </label>
+
+                    <label class="cursor-pointer">
+                        <input type="radio" name="format" value="Undian Bebas" class="peer sr-only" onchange="onFormatOrScoringChanged()">
+                        <div class="p-3.5 rounded-2xl border border-slate-200/80 bg-slate-50/70 peer-checked:bg-gradient-to-b peer-checked:from-[#EBF8D8]/80 peer-checked:to-white peer-checked:border-[#063B00] peer-checked:shadow-sm transition-all flex items-start gap-3">
+                            <div class="w-9 h-9 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-center text-base text-sky-700 shadow-2xs shrink-0 mt-0.5">
+                                <i class="fa-solid fa-shuffle"></i>
+                            </div>
+                            <div class="space-y-0.5 min-w-0">
+                                <h4 class="font-extrabold text-slate-900 text-xs">Undian Bebas</h4>
+                                <p class="text-[10px] text-slate-500 leading-relaxed">Pasangan &amp; lawan diundi acak setiap ronde</p>
                             </div>
                         </div>
                     </label>
@@ -2156,6 +2198,10 @@
         const scoringSystem = scoringInput ? scoringInput.value : 'Standard 6';
         const isFirstTo = scoringSystem.toLowerCase().startsWith('first to');
         const isTeamAmericano = formatInput.toLowerCase().includes('team');
+        // Single (1v1) hanya untuk Americano; format lain selalu Double
+        const allowsSingle = formatInput === 'Americano';
+        const formatDescription = document.querySelector('input[name="format"]:checked')?.closest('label')?.querySelector('p')?.textContent.trim() || '';
+        const formatTitle = isFirstTo ? `${formatInput} (${scoringSystem})` : formatInput;
 
         const radioDouble = document.getElementById('radioDouble');
         const radioSingle = document.getElementById('radioSingle');
@@ -2167,8 +2213,8 @@
         const constraintNotice = document.getElementById('quotaConstraintNotice');
         const constraintText = document.getElementById('quotaConstraintText');
 
-        if (isTeamAmericano) {
-            // Team Americano is ALWAYS Double (2v2)
+        if (!allowsSingle) {
+            // Selain Americano biasa selalu Double (2v2)
             if (radioDouble) radioDouble.checked = true;
             if (labelSingle) labelSingle.classList.add('hidden');
             if (teamLockBadge) teamLockBadge.classList.remove('hidden');
@@ -2177,7 +2223,7 @@
             if (teamLockBadge) teamLockBadge.classList.add('hidden');
         }
 
-        const isSingle = !isTeamAmericano && radioSingle && radioSingle.checked;
+        const isSingle = allowsSingle && radioSingle && radioSingle.checked;
         const currentVal = quotaInput ? quotaInput.value : null;
         if (quotaMenu) quotaMenu.innerHTML = '';
 
@@ -2195,8 +2241,8 @@
                 { val: '16', text: '16 Pemain' }
             ];
             noticeMessage = isFirstTo
-                ? `🎯 <strong>Team Americano (${scoringSystem})</strong>: Pasangan tim tetap dengan target first to games. Kuota pemain <strong>wajib genap</strong> (4, 6, 8, dst).`
-                : `👥 <strong>Team Americano</strong>: Setiap tim terdiri dari 2 orang tetap. Kuota pemain <strong>wajib genap</strong> (4, 6, 8, dst).`;
+                ? `🎯 <strong>${formatTitle}</strong>: Pasangan tim tetap dengan target first to games. Kuota pemain <strong>wajib genap</strong> (4, 6, 8, dst).`
+                : `👥 <strong>${formatTitle}</strong>: Setiap tim terdiri dari 2 orang tetap. Kuota pemain <strong>wajib genap</strong> (4, 6, 8, dst).`;
         } else if (isSingle) {
             options = [
                 { val: '2', text: '2 Pemain' },
@@ -2225,9 +2271,13 @@
                 { val: '15', text: '15 Pemain' },
                 { val: '16', text: '16 Pemain' }
             ];
-            noticeMessage = isFirstTo
-                ? `🎯 <strong>Americano Double (${scoringSystem})</strong>: Pasangan partner berganti tiap ronde dengan sistem first to games.`
-                : `🔄 <strong>Americano Double</strong>: Pasangan partner berganti tiap ronde secara dinamis dan adil.`;
+            if (!allowsSingle) {
+                noticeMessage = `🔄 <strong>${formatTitle}</strong>: ${formatDescription}.`;
+            } else {
+                noticeMessage = isFirstTo
+                    ? `🎯 <strong>Americano Double (${scoringSystem})</strong>: Pasangan partner berganti tiap ronde dengan sistem first to games.`
+                    : `🔄 <strong>Americano Double</strong>: Pasangan partner berganti tiap ronde secara dinamis dan adil.`;
+            }
         }
 
         let selectedOpt = options.find(o => String(o.val) === String(currentVal)) || options[0];

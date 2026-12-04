@@ -682,6 +682,33 @@ class PublicMabarSessionTest extends TestCase
         $responseDoubleFew->assertSessionHasErrors('jumlah_pemain');
     }
 
+    public function test_store_schedule_offers_the_same_formats_as_the_game_wizard(): void
+    {
+        $host = User::create(['nama' => 'Host Format', 'email' => 'hostformat@matcha.test', 'role' => 'host', 'is_host' => true, 'password' => bcrypt('password')]);
+        $sport = Sport::firstOrCreate(['nama_sport' => 'Padel'], ['status_sport' => 'active']);
+        $venue = Venue::create(['nama_venue' => 'Padel Arena Format', 'owner_user_id' => $host->user_id]);
+        $court = Court::create(['nama_court' => 'Court 1']);
+        $teamMexicano = MatchFormat::create(['nama_format' => 'Team Mexicano']);
+        $schedule = fn (array $data) => $this->actingAs($host)->post('/games/schedule', $data + [
+            'sport_id' => $sport->sport_id,
+            'scoring_system' => 'Standard 6',
+            'venue_id' => $venue->venue_id,
+            'court_ids' => [$court->court_id],
+            'tanggal' => now()->addDays(2)->toDateString(),
+            'jam' => '19:00',
+            'durasi' => '2 Jam',
+        ]);
+
+        $schedule(['nama_session' => 'Team Mexicano Ganjil', 'format' => 'Team Mexicano', 'jumlah_pemain' => 5])->assertSessionHasErrors('jumlah_pemain');
+        $schedule(['nama_session' => 'Team Mexicano', 'format' => 'Team Mexicano', 'jumlah_pemain' => 6])->assertSessionHasNoErrors();
+        $schedule(['nama_session' => 'Mexicano Single', 'format' => 'Mexicano', 'jumlah_pemain' => 4, 'jenis_permainan' => 'Single'])->assertSessionHasNoErrors();
+        $schedule(['nama_session' => 'Format Asing', 'format' => 'Format Asing', 'jumlah_pemain' => 4])->assertSessionHasErrors('format');
+
+        $session = SessionModel::where('nama_session', 'Team Mexicano')->firstOrFail();
+        $this->assertSame((int) $teamMexicano->match_format_id, (int) Drawing::where('session_id', $session->session_id)->value('match_format_id'));
+        $this->assertDatabaseHas('tb_session', ['nama_session' => 'Mexicano Single', 'jenis_permainan' => 'Double']);
+    }
+
     public function test_drawing_page_generates_multi_round_for_first_to_session(): void
     {
         $host = User::create([

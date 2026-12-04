@@ -777,7 +777,7 @@ class GameController extends Controller
             'jenis_kegiatan' => ['nullable', Rule::in(SessionModel::JENIS_KEGIATAN)],
             'nama_session' => 'required|string|max:255',
             'sport_id' => 'required|integer|exists:tb_sport,sport_id',
-            'format' => 'nullable|in:Americano,Team Americano',
+            'format' => ['nullable', Rule::in(['Americano', 'Team Americano', 'Mexicano', 'Team Mexicano', 'Undian Bebas'])],
             'scoring_system' => ['nullable', 'string', Rule::in(ScoringService::getAllowedNewScoringSystems())],
             'venue_id' => 'required|integer|exists:tb_venue,venue_id',
             'court_id' => 'nullable|integer|exists:tb_court,court_id',
@@ -795,17 +795,18 @@ class GameController extends Controller
         ]);
 
         $format = $request->input('format', 'Americano');
-        $isTeamAmericano = str_contains(strtolower($format), 'team');
+        $isTeamFormat = str_contains(strtolower($format), 'team');
         $scoringSystem = $request->input('scoring_system', 'Standard 6');
-        $jenisPermainan = $isTeamAmericano ? 'Double' : $request->input('jenis_permainan', 'Double');
+        // Single (1v1) hanya untuk Americano, sama seperti wizard Game Manual
+        $jenisPermainan = $format === 'Americano' ? $request->input('jenis_permainan', 'Double') : 'Double';
         $isSingle = strtolower($jenisPermainan) === 'single';
         $jumlahPemain = (int) $request->input('jumlah_pemain');
 
         // Constraint Validations:
-        // 1. Team Americano: Wajib Genap dan minimal 4
-        if ($isTeamAmericano && ($jumlahPemain % 2 !== 0 || $jumlahPemain < 4)) {
+        // 1. Format tim (Team Americano / Team Mexicano): Wajib Genap dan minimal 4
+        if ($isTeamFormat && ($jumlahPemain % 2 !== 0 || $jumlahPemain < 4)) {
             return back()->withInput()->withErrors([
-                'jumlah_pemain' => 'Kuota pemain Team Americano harus berjumlah genap (minimal 4 pemain) karena setiap tim terdiri dari 2 orang pasangan tetap.',
+                'jumlah_pemain' => "Kuota pemain {$format} harus berjumlah genap (minimal 4 pemain) karena setiap tim terdiri dari 2 orang pasangan tetap.",
             ]);
         }
 
@@ -816,10 +817,10 @@ class GameController extends Controller
             ]);
         }
 
-        // 3. Americano Double: Minimal 4
-        if (! $isSingle && ! $isTeamAmericano && $jumlahPemain < 4) {
+        // 3. Format Double lain: Minimal 4
+        if (! $isSingle && ! $isTeamFormat && $jumlahPemain < 4) {
             return back()->withInput()->withErrors([
-                'jumlah_pemain' => 'Kuota pemain Americano Double minimal 4 orang.',
+                'jumlah_pemain' => "Kuota pemain {$format} Double minimal 4 orang.",
             ]);
         }
 
@@ -928,11 +929,10 @@ class GameController extends Controller
                 $session->players()->attach($player->player_id);
             }
 
-            // 4. Inisialisasi tb_drawing dengan match_format_id yang sesuai (1 = Americano, 4 = Team Americano)
-            $formatId = $isTeamAmericano ? 4 : 1;
+            // 4. Inisialisasi tb_drawing dengan match_format_id sesuai format yang dipilih
             Drawing::create([
                 'session_id' => $session->session_id,
-                'match_format_id' => $formatId,
+                'match_format_id' => MatchFormat::resolveIdForFormat($format),
                 'tanggal_drawing' => now()->toDateString(),
                 'jam_drawing' => now()->format('H:i:s'),
             ]);
