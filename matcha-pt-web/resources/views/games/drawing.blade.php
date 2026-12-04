@@ -929,6 +929,7 @@
     let currentRoundKey = {{ $activeRoundNum }};
     const serverActiveRoundNum = {{ $activeRoundNum }};
     const isSessionLocked = @json($isLocked ?? false);
+    const canRedrawRound = @json($canRedrawRound ?? false);
     const isHostUser = @json($isHost ?? false);
     const gameSessionId = {{ (int) $game['id'] }};
     const baseLiveScoringUrl = '{{ route('scoring.live', ['id' => $game['id'], 'format' => $game['match_format'] ?? 'Americano']) }}';
@@ -2026,7 +2027,7 @@
     }
 
     function runDrawingAnimation() {
-        if (isSessionLocked) {
+        if (isSessionLocked && !canRedrawRound) {
             if (typeof showToast === 'function') {
                 showToast('Jadwal sudah dikunci karena pertandingan sudah berjalan.');
             }

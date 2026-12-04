@@ -436,7 +436,8 @@ class ScoringNextRoundTest extends TestCase
 
         $this->actingAs($hostUser)->get(route('games.drawing', ['id' => $session->session_id]))
             ->assertOk()
-            ->assertSee('Undi Ulang Ronde Ini');
+            ->assertSee('Undi Ulang Ronde Ini')
+            ->assertSee('const canRedrawRound = true', false);
 
         $this->actingAs($hostUser)->getJson(route('games.drawing', ['id' => $session->session_id, 'shuffle' => 1, 'json' => 1]))->assertOk();
 
