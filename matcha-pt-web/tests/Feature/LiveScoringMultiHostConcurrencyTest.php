@@ -396,7 +396,7 @@ class LiveScoringMultiHostConcurrencyTest extends TestCase
         $this->assertEquals('0', $resA->json('saved.point_display_b'));
 
         // Host B menambah poin B SEBELUM polling (melihat base_version = 0, padahal server sudah version 1)
-        $resB = $this->actingAs($scorerUser)->postJson(route('scoring.update-score'), [
+        $resB = $this->actingAs($hostUser)->postJson(route('scoring.update-score'), [
             'game_id' => $session->session_id,
             'round' => 'round_1',
             'match_key' => 'round_1_court_1',
@@ -459,7 +459,7 @@ class LiveScoringMultiHostConcurrencyTest extends TestCase
         $this->assertEquals('15', $resA->json('saved.point_display_a'));
 
         // Host B juga menambah poin A dengan event_id berbeda sebelum polling
-        $resB = $this->actingAs($scorerUser)->postJson(route('scoring.update-score'), [
+        $resB = $this->actingAs($hostUser)->postJson(route('scoring.update-score'), [
             'game_id' => $session->session_id,
             'round' => 'round_1',
             'match_key' => 'round_1_court_1',
@@ -899,7 +899,7 @@ class LiveScoringMultiHostConcurrencyTest extends TestCase
         Cache::put($cacheKey, $currentCache, now()->addHours(1));
 
         // 2. Host B mengirim +B (Advantage B -> Game won by B -> 6 - 5)
-        $resB = $this->actingAs($scorerUser)->postJson(route('scoring.update-score'), [
+        $resB = $this->actingAs($hostUser)->postJson(route('scoring.update-score'), [
             'game_id' => $session->session_id,
             'round' => 'round_1',
             'match_key' => 'round_1_court_1',

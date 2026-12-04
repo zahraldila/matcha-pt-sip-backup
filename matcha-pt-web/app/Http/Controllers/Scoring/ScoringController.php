@@ -24,6 +24,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 class ScoringController extends Controller
 {
@@ -461,29 +462,14 @@ class ScoringController extends Controller
         $session = SessionModel::findOrFail($gameId);
         $isHost = $this->isHostForSession($session);
 
-        if ($user->role === 'host' && ! $isHost) {
+        // Hanya Host sesi ini yang mencatat skor (live console hanya menampilkan kontrol skor ke Host)
+        if (! $isHost) {
             return response()->json([
                 'success' => false,
-                'message' => 'Akses ditolak. Host hanya dapat mencatat skor pada sesi miliknya.',
+                'message' => $user->role === 'host'
+                    ? 'Akses ditolak. Host hanya dapat mencatat skor pada sesi miliknya.'
+                    : 'Akses ditolak. Hanya Host sesi ini yang dapat mencatat skor.',
             ], 403);
-        }
-
-        // Jika bukan host, cek apakah user merupakan participant/player pada session ini
-        if (! $isHost) {
-            $isParticipant = false;
-            $player = Player::where('user_id', $user->user_id)->first();
-            if ($player) {
-                $isParticipant = \DB::table('tb_session_player')
-                    ->where('session_id', $gameId)
-                    ->where('player_id', $player->player_id)
-                    ->exists();
-            }
-            if (! $isParticipant) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Akses ditolak. Hanya Host atau pemain dalam sesi ini yang dapat mencatat skor.',
-                ], 403);
-            }
         }
 
         // Tolak penambahan skor jika match sudah berstatus Stopped (sebelum validasi field skor)
@@ -497,7 +483,7 @@ class ScoringController extends Controller
         if (empty($checkMatchKey) && ! empty($checkRound)) {
             $checkCourtNum = max(1, $checkCourt + 1);
             $checkSession = SessionModel::with('courts')->find($checkGameId);
-            $checkCourtCount = $checkSession ? max(1, $checkSession->courts->count()) : 1;
+            $checkCourtCount = $checkSession ? ScoringService::matchSlotsPerRound($checkSession) : 1;
             $checkMatchKey = ScoringService::buildMatchKey($checkRound, $checkCourtNum, $checkCourtCount);
         }
 
@@ -560,7 +546,7 @@ class ScoringController extends Controller
                     $sessionObj = SessionModel::find($checkGameId);
                     $authDrawing = $sessionObj ? ScoringService::getAuthoritativeDrawing($sessionObj) : null;
                     if ($authDrawing) {
-                        $courtCount = $sessionObj->courts()->count() ?: 1;
+                        $courtCount = ScoringService::matchSlotsPerRound($sessionObj);
                         $nomorMatch = ($targetRoundNum - 1) * $courtCount + ($checkCourt + 1);
                         $targetDbMatch = GameMatch::where('drawing_id', $authDrawing->drawing_id)
                             ->where('nomor_match', $nomorMatch)
@@ -639,7 +625,8 @@ class ScoringController extends Controller
         $matchKey = $request->input('match_key');
         if (! $matchKey) {
             $courtNum = max(1, $request->integer('court', 1));
-            $courtCount = SessionModel::with('courts')->find($gameId)?->courts->count() ?? 1;
+            $slotSession = SessionModel::with(['courts', 'players'])->find($gameId);
+            $courtCount = $slotSession ? ScoringService::matchSlotsPerRound($slotSession) : 1;
             $matchKey = ScoringService::buildMatchKey($round, $courtNum, max(1, $courtCount));
         }
         $status = $request->input('status', 'in_progress');
@@ -673,8 +660,12 @@ class ScoringController extends Controller
             ], 422);
         }
 
+        // Koreksi Host: undo boleh membuka lagi match selesai selama rondenya masih ronde aktif (ronde berikutnya belum dibuat)
+        $undoMayReopen = collect((array) $request->input('events', []))->contains(fn ($ev) => ($ev['action'] ?? '') === 'undo')
+            && (int) preg_replace('/\D/', '', $round) === (int) preg_replace('/\D/', '', (string) ($scores['_meta']['active_round'] ?? $this->resolveActiveRoundFromDatabase($gameId)));
+
         // Jika ronde atau sesi sudah berstatus selesai, tolak pembaruan yang terlambat datang (late in-flight AJAX)
-        if (($scores['_meta']['status'] ?? '') === 'finished' || $mStatus === 'completed') {
+        if (($scores['_meta']['status'] ?? '') === 'finished' || ($mStatus === 'completed' && ! $undoMayReopen)) {
             return response()->json([
                 'success' => true,
                 'duplicate' => true,
@@ -936,7 +927,8 @@ class ScoringController extends Controller
             $currentOfficialCompleted = (($officialCompletedState['status'] ?? '') === 'completed')
                 || (($scores['_meta']['status'] ?? '') === 'finished')
                 || (($scores[$matchKey]['status'] ?? '') === 'completed');
-            $staleCompletionWouldDowngrade = $currentOfficialCompleted && (
+            // Undo koreksi Host memang menurunkan skor final, maksimal satu poin (dibatasi applyUndoSnapshotToState)
+            $staleCompletionWouldDowngrade = ! $undoMayReopen && $currentOfficialCompleted && (
                 ($incomingGamesA + $incomingGamesB) < ($officialGamesA + $officialGamesB)
                 || ($incomingGamesA < $officialGamesA && $incomingGamesB <= $officialGamesB)
                 || ($incomingGamesB < $officialGamesB && $incomingGamesA <= $officialGamesA)
@@ -1042,16 +1034,23 @@ class ScoringController extends Controller
                                 break;
                             }
                         }
-                    } elseif ($evAction === 'undo' && ($scorePayload['status'] ?? '') !== 'completed' && isset($ev['games_a'], $ev['games_b'])) {
+                    } elseif ($evAction === 'undo' && (($scorePayload['status'] ?? '') !== 'completed' || $undoMayReopen) && isset($ev['games_a'], $ev['games_b'])) {
                         // Urungkan poin: pulihkan snapshot state sebelum poin terakhir
                         $scorePayload = $this->applyUndoSnapshotToState($scorePayload, $ev);
                         if (! empty($evEventId)) {
                             $appliedBatchEventIds[] = $evEventId;
                         }
                     } elseif ($evAction === 'completion' || ($ev['status'] ?? '') === 'completed') {
-                        $evGamesA = isset($ev['games_a']) ? (int) $ev['games_a'] : (isset($ev['snapshot']['gamesA']) ? (int) $ev['snapshot']['gamesA'] : null);
-                        $evGamesB = isset($ev['games_b']) ? (int) $ev['games_b'] : (isset($ev['snapshot']['gamesB']) ? (int) $ev['snapshot']['gamesB'] : null);
-                        $scorePayload = $this->applyCompletionToState($scorePayload, $scoringSystem, $ev['team'] ?? null, $evGamesA, $evGamesB);
+                        if (in_array($evTeam, ['A', 'B'], true) && ! $isWalkover) {
+                            // Live console mengirim poin terakhir sebagai event completion: server menghitung sendiri hasilnya
+                            if (($scorePayload['status'] ?? '') !== 'completed') {
+                                $scorePayload = $this->applyPointDeltaToState($scorePayload, $evTeam, $scoringSystem);
+                            }
+                        } else {
+                            $evGamesA = isset($ev['games_a']) ? (int) $ev['games_a'] : (isset($ev['snapshot']['gamesA']) ? (int) $ev['snapshot']['gamesA'] : null);
+                            $evGamesB = isset($ev['games_b']) ? (int) $ev['games_b'] : (isset($ev['snapshot']['gamesB']) ? (int) $ev['snapshot']['gamesB'] : null);
+                            $scorePayload = $this->applyCompletionToState($scorePayload, $scoringSystem, $ev['team'] ?? null, $evGamesA, $evGamesB, $isWalkover);
+                        }
                         if (! empty($evEventId)) {
                             $appliedBatchEventIds[] = $evEventId;
                         }
@@ -1093,7 +1092,7 @@ class ScoringController extends Controller
             } elseif ($isCompletion) {
                 $incGamesA = $request->has('games_a') ? $request->integer('games_a') : null;
                 $incGamesB = $request->has('games_b') ? $request->integer('games_b') : null;
-                $scorePayload = $this->applyCompletionToState($currentState, $scoringSystem, $request->input('winner_team'), $incGamesA, $incGamesB);
+                $scorePayload = $this->applyCompletionToState($currentState, $scoringSystem, $request->input('winner_team'), $incGamesA, $incGamesB, $isWalkover);
             } else {
                 // Fallback snapshot hanya jika action/point_won_by tidak tersedia
                 $scorePayload = [
@@ -1171,6 +1170,9 @@ class ScoringController extends Controller
                             if ($finalStatus === 'completed' && ! empty($scorePayload['winner_team'])) {
                                 $match->winner_team = $scorePayload['winner_team'];
                                 $match->waktu_selesai = now();
+                            } elseif ($finalStatus !== 'completed') {
+                                // Undo bisa membuka lagi match selesai: pemenang lama tidak berlaku
+                                $match->winner_team = null;
                             }
                             $match->save();
 
@@ -1432,7 +1434,7 @@ class ScoringController extends Controller
 
         $round = $request->string('round')->toString();
         $courtIndex = max(0, $request->integer('court', 1) - 1);
-        $courtCount = max(1, $session->courts->count());
+        $courtCount = ScoringService::matchSlotsPerRound($session);
         $matchKey = $request->input('match_key') ?: ScoringService::buildMatchKey($round, $courtIndex + 1, $courtCount);
 
         $stopType = (string) $request->input('stop_type');
@@ -1470,7 +1472,7 @@ class ScoringController extends Controller
         if ($request->has('match_id') && (int) $request->input('match_id') > 0) {
             $dbTargetMatch = GameMatch::where('match_id', (int) $request->input('match_id'))->first();
             if ($dbTargetMatch) {
-                $sessionCourtsCount = max(1, $session->courts->count());
+                $sessionCourtsCount = ScoringService::matchSlotsPerRound($session);
                 $serverRoundNum = intdiv((int) $dbTargetMatch->nomor_match - 1, $sessionCourtsCount) + 1;
                 $serverCourtIdx = ((int) $dbTargetMatch->nomor_match - 1) % $sessionCourtsCount;
                 $round = "round_{$serverRoundNum}";
@@ -1743,10 +1745,11 @@ class ScoringController extends Controller
 
                         $allSessionPlayers = $session->players;
                         $courtCountForRound = max(1, $session->courts->count());
+                        $matchSlots = ScoringService::matchSlotsPerRound($session);
                         $roundPlayingIds = [];
                         if ($match->drawing_id) {
                             $rMatches = GameMatch::where('drawing_id', $match->drawing_id)
-                                ->whereBetween('nomor_match', [($roundNum - 1) * $courtCountForRound + 1, $roundNum * $courtCountForRound])
+                                ->whereBetween('nomor_match', [($roundNum - 1) * $matchSlots + 1, $roundNum * $matchSlots])
                                 ->get();
                             if ($rMatches->isNotEmpty()) {
                                 $roundPlayingIds = MatchParticipant::whereIn('match_id', $rMatches->pluck('match_id'))
@@ -2056,7 +2059,7 @@ class ScoringController extends Controller
         try {
             $drawing = Drawing::where('session_id', $session->session_id)->first();
             if ($drawing) {
-                $courtCount = max(1, $session->courts->count());
+                $courtCount = ScoringService::matchSlotsPerRound($session);
                 $maxTerminalMatchNum = GameMatch::where('drawing_id', $drawing->drawing_id)
                     ->whereIn('status_match', ['Completed', 'Stopped'])
                     ->max('nomor_match');
@@ -2219,8 +2222,7 @@ class ScoringController extends Controller
         $activeRoundStr = $this->resolveActiveRoundFromDatabase($gameId) ?: 'round_1';
         $drawing = ScoringService::getAuthoritativeDrawing($session);
         if ($drawing && in_array($action, ['pause', 'withdraw'])) {
-            $sessionCourts = $session->courts;
-            $courtCount = max(1, $sessionCourts->count());
+            $courtCount = ScoringService::matchSlotsPerRound($session);
             $activeRoundNum = 1;
             if (preg_match('/(\d+)/', $activeRoundStr, $rm)) {
                 $activeRoundNum = (int) $rm[1];
@@ -2637,11 +2639,6 @@ class ScoringController extends Controller
         // Ambil data skor dari request atau fallback ke cache
         $cacheKey = "scoring.game_{$gameId}";
         $scores = Cache::get($cacheKey, []);
-        if ($canFinishEarly && ! $this->isRoundFullyCompleted($game, $round, $scores)) {
-            return redirect()->back()->withErrors([
-                'score' => 'Sesi belum dapat diselesaikan karena masih ada pertandingan yang berlangsung pada ronde ini.',
-            ]);
-        }
         $roundAccess = $this->getRoundAccess($game, $system, $scores);
         if (! ($roundAccess[$round] ?? false)) {
             return redirect()->back()->withErrors([
@@ -2759,6 +2756,13 @@ class ScoringController extends Controller
         $scores[$matchKey] = $scorePayload;
         if (! $isMultiCourt) {
             $scores[$round] = $scorePayload;
+        }
+
+        // Semua match ronde ini harus sudah selesai, bukan hanya court yang dikirim request ini
+        if (! $this->isRoundFullyCompleted($game, $round, $scores)) {
+            return redirect()->back()->withErrors([
+                'score' => 'Sesi belum dapat diselesaikan karena masih ada pertandingan yang berlangsung pada ronde ini.',
+            ]);
         }
 
         // Tandai game sebagai finished
@@ -2986,7 +2990,7 @@ class ScoringController extends Controller
                 $matches = GameMatch::with('scores')->where('drawing_id', $drawingRecord->drawing_id)->get();
                 $dbScoresRecovered = false;
                 $session = SessionModel::with('courts')->find($game['id']);
-                $courtCount = $session ? max(1, $session->courts->count()) : 1;
+                $courtCount = $session ? ScoringService::matchSlotsPerRound($session) : 1;
 
                 foreach ($matches as $match) {
                     $roundNumber = intdiv(max(0, (int) $match->nomor_match - 1), $courtCount) + 1;
@@ -3240,14 +3244,29 @@ class ScoringController extends Controller
             'session_id' => 'required|integer',
             'player_name' => 'required|string|max:255',
             'player_id' => 'nullable|integer',
-            'badge' => 'required|string|max:100',
+            'badge' => ['required', 'string', Rule::in(Kudos::BADGES)],
         ]);
 
         $sessionId = $request->integer('session_id');
-        $playerName = trim($request->string('player_name')->toString());
-        $playerId = $request->input('player_id');
-        $badge = trim($request->string('badge')->toString());
+        $session = SessionModel::with('players')->findOrFail($sessionId);
+        $badge = $request->string('badge')->toString();
         $currentUserId = Auth::id();
+
+        // Penerima dicari hanya di antara pemain sesi ini (ID dari recap, nama sebagai cadangan).
+        // Baris tim (format Team) tidak membawa ID pemain: Kudos tetap disimpan per nama tim.
+        $playerName = trim($request->string('player_name')->toString());
+        $requestedName = ScoringService::cleanPlayerName($playerName);
+        $recipient = $request->filled('player_id')
+            ? $session->players->firstWhere('player_id', $request->integer('player_id'))
+            : $session->players->first(fn ($player) => ScoringService::cleanPlayerName($player->nama) === $requestedName);
+        if (! $recipient && $request->filled('player_id')) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pemain tidak terdaftar di sesi ini.',
+            ], 422);
+        }
+        $playerId = $recipient?->player_id;
+        $playerName = $recipient?->nama ?? $playerName;
 
         $query = Kudos::where('session_id', $sessionId)
             ->where('badge', $badge)
@@ -3266,12 +3285,6 @@ class ScoringController extends Controller
             $action = 'removed';
             $isActive = false;
         } else {
-            if (! $playerId && isset($pObj) && $pObj) {
-                $playerId = $pObj->player_id;
-            } elseif (! $playerId) {
-                $playerId = Player::where('nama', $playerName)->value('player_id');
-            }
-
             Kudos::create([
                 'session_id' => $sessionId,
                 'giver_user_id' => $currentUserId,
@@ -3311,7 +3324,7 @@ class ScoringController extends Controller
         }
 
         $session = SessionModel::with('courts')->find($sessionId);
-        $courtCount = $session ? max(1, $session->courts->count()) : 1;
+        $courtCount = $session ? ScoringService::matchSlotsPerRound($session) : 1;
 
         $matches = GameMatch::where('drawing_id', $drawing->drawing_id)
             ->with(['participants.player', 'scores'])
@@ -3329,35 +3342,34 @@ class ScoringController extends Controller
             $courtNumber = (($nomorMatch - 1) % $courtCount) + 1;
             $roundKey = "round_{$roundNumber}";
 
-            $teamA = $match->participants
-                ->filter(fn ($participant) => strtoupper((string) ($participant->side ?? '')) === 'A')
-                ->map(fn ($participant) => $participant->player?->nama ?? '')
-                ->filter()
+            // ID pemain ikut dibawa agar recap tidak menggabungkan peserta bernama sama
+            $sidePlayers = fn ($participants) => $participants
+                ->filter(fn ($participant) => ($participant->player?->nama ?? '') !== '')
+                ->map(fn ($participant) => ['id' => (int) $participant->player_id, 'name' => $participant->player->nama])
                 ->values()
                 ->all();
 
-            $teamB = $match->participants
-                ->filter(fn ($participant) => strtoupper((string) ($participant->side ?? '')) === 'B')
-                ->map(fn ($participant) => $participant->player?->nama ?? '')
-                ->filter()
-                ->values()
-                ->all();
+            $playersA = $sidePlayers($match->participants->filter(fn ($participant) => strtoupper((string) ($participant->side ?? '')) === 'A'));
+            $playersB = $sidePlayers($match->participants->filter(fn ($participant) => strtoupper((string) ($participant->side ?? '')) === 'B'));
 
-            if (empty($teamA) && $match->participants->isNotEmpty()) {
-                $teamA = $match->participants->take((int) ceil($match->participants->count() / 2))->map(fn ($participant) => $participant->player?->nama ?? '')->filter()->values()->all();
+            if (empty($playersA) && $match->participants->isNotEmpty()) {
+                $playersA = $sidePlayers($match->participants->take((int) ceil($match->participants->count() / 2)));
             }
 
-            if (empty($teamB) && $match->participants->isNotEmpty()) {
-                $teamB = $match->participants->skip((int) ceil($match->participants->count() / 2))->map(fn ($participant) => $participant->player?->nama ?? '')->filter()->values()->all();
+            if (empty($playersB) && $match->participants->isNotEmpty()) {
+                $playersB = $sidePlayers($match->participants->skip((int) ceil($match->participants->count() / 2)));
             }
+
+            $teamA = array_column($playersA, 'name');
+            $teamB = array_column($playersB, 'name');
 
             $rounds[$roundKey]['team_a'] ??= $teamA;
             $rounds[$roundKey]['team_b'] ??= $teamB;
             $rounds[$roundKey]['matches'][] = [
                 'court' => $courtNumber,
                 'court_name' => "Court {$courtNumber}",
-                'team_a' => $teamA,
-                'team_b' => $teamB,
+                'team_a' => $playersA,
+                'team_b' => $playersB,
                 'team_a_names' => $teamA,
                 'team_b_names' => $teamB,
             ];
@@ -3439,7 +3451,13 @@ class ScoringController extends Controller
         }
 
         $cleanPlayerName = ScoringService::cleanPlayerName($playerName);
-        $playerStats = collect($rankedPlayers)->first(function (array $player) use ($cleanPlayerName) {
+        $participantPlayerId = $participant['id'] ?? ($participant['player_id'] ?? null);
+        $playerStats = collect($rankedPlayers)->first(function (array $player) use ($cleanPlayerName, $participantPlayerId) {
+            // Peserta bernama sama punya baris recap sendiri: cocokkan lewat ID bila ada
+            if ($participantPlayerId !== null && isset($player['player_id'])) {
+                return (int) $player['player_id'] === (int) $participantPlayerId;
+            }
+
             return ScoringService::cleanPlayerName($player['name'] ?? '') === $cleanPlayerName;
         });
 
@@ -3671,7 +3689,7 @@ class ScoringController extends Controller
                                     })
                                     ->max('nomor_match');
                                 if ($maxNomor && $courtCount > 0) {
-                                    $effectiveRound = max(1, intdiv((int) $maxNomor - 1, $courtCount) + 1);
+                                    $effectiveRound = max(1, intdiv((int) $maxNomor - 1, ScoringService::matchSlotsPerRound($dbSession)) + 1);
                                 }
                             }
                         }
@@ -4051,7 +4069,7 @@ class ScoringController extends Controller
                 return null;
             }
 
-            $courtCount = $session ? max(1, $session->courts->count()) : 1;
+            $courtCount = $session ? ScoringService::matchSlotsPerRound($session) : 1;
             preg_match('/(\d+)/', $round, $rMatch);
             $rNum = isset($rMatch[1]) ? (int) $rMatch[1] : 1;
             $nomorMatch = ($rNum - 1) * $courtCount + ($courtIndex + 1);
@@ -4197,7 +4215,7 @@ class ScoringController extends Controller
         }
 
         $session = SessionModel::with('courts')->find((int) $gameId);
-        $courtCount = $session ? max(1, $session->courts->count()) : 1;
+        $courtCount = $session ? ScoringService::matchSlotsPerRound($session) : 1;
         preg_match('/(\d+)/', $round, $rMatch);
         $rNum = isset($rMatch[1]) ? (int) $rMatch[1] : 1;
         $nomorMatch = ($rNum - 1) * $courtCount + ($courtIndex + 1);
@@ -4503,6 +4521,13 @@ class ScoringController extends Controller
     {
         $gamesA = max(0, (int) $snapshot['games_a']);
         $gamesB = max(0, (int) $snapshot['games_b']);
+
+        // Undo hanya mundur satu poin: skor tujuan tidak boleh naik dan paling banyak turun satu game/poin
+        $currentA = (int) ($currentState['games_a'] ?? ($currentState['score_a'] ?? 0));
+        $currentB = (int) ($currentState['games_b'] ?? ($currentState['score_b'] ?? 0));
+        if ($gamesA > $currentA || $gamesB > $currentB || ($currentA - $gamesA) + ($currentB - $gamesB) > 1) {
+            return $currentState;
+        }
         $advantage = in_array($snapshot['advantage'] ?? null, ['A', 'B'], true) ? $snapshot['advantage'] : null;
 
         return array_merge($currentState, [
@@ -4528,11 +4553,19 @@ class ScoringController extends Controller
 
     /**
      * Tandai state match sebagai completed secara konsisten di server.
+     * Tanpa walkover: skor wajib memenuhi syarat selesai dan pemenang dihitung server dari skor, bukan dari client.
      */
-    protected function applyCompletionToState(array $currentState, array $scoringSystem, ?string $explicitWinner = null, ?int $incomingGamesA = null, ?int $incomingGamesB = null): array
+    protected function applyCompletionToState(array $currentState, array $scoringSystem, ?string $explicitWinner = null, ?int $incomingGamesA = null, ?int $incomingGamesB = null, bool $isWalkover = false): array
     {
         $gamesA = $incomingGamesA !== null ? $incomingGamesA : (int) ($currentState['games_a'] ?? ($currentState['score_a'] ?? 0));
         $gamesB = $incomingGamesB !== null ? $incomingGamesB : (int) ($currentState['games_b'] ?? ($currentState['score_b'] ?? 0));
+
+        if (! $isWalkover) {
+            if (! ScoringService::isMatchCompleted($gamesA, $gamesB, $scoringSystem)) {
+                return $currentState;
+            }
+            $explicitWinner = null;
+        }
 
         if ($explicitWinner === 'A') {
             $explicitWinner = 'Team A';
@@ -4546,6 +4579,10 @@ class ScoringController extends Controller
         $setsB = ($winner === 'Team B') ? 1 : 0;
 
         return array_merge($currentState, [
+            'score_a' => $gamesA,
+            'score_b' => $gamesB,
+            'games_a' => $gamesA,
+            'games_b' => $gamesB,
             'status' => 'completed',
             'winner_team' => $winner,
             'sets_a' => $setsA,
@@ -4795,7 +4832,7 @@ class ScoringController extends Controller
                 return 'round_1';
             }
 
-            $courtCount = max(1, $session->courts->count());
+            $courtCount = ScoringService::matchSlotsPerRound($session);
             $matches = GameMatch::where('drawing_id', $drawing->drawing_id)
                 ->orderBy('nomor_match', 'asc')
                 ->get()

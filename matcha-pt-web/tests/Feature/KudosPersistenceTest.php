@@ -131,6 +131,7 @@ class KudosPersistenceTest extends TestCase
             'nama' => 'lala',
             'level' => 'Beginner',
         ]);
+        $session->players()->attach($player->player_id);
 
         // 1. Give Kudos '🎾 Super Forehand'
         $res = $this->actingAs($user)->postJson(route('scoring.kudos.toggle'), [
@@ -233,6 +234,7 @@ class KudosPersistenceTest extends TestCase
             'nama' => 'Self Player',
             'level' => 'Intermediate',
         ]);
+        $session->players()->attach($selfPlayer->player_id);
 
         $res = $this->actingAs($user)->postJson(route('scoring.kudos.toggle'), [
             'session_id' => $session->session_id,

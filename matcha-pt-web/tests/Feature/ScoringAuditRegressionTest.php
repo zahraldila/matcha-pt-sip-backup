@@ -1,0 +1,553 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Court;
+use App\Models\Player;
+use App\Models\SessionModel;
+use App\Models\User;
+use App\Services\Scoring\ScoringService;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Testing\TestResponse;
+use Tests\TestCase;
+
+/**
+ * Regressions for the live scoring audit (2026-12): rotation, standings, score integrity.
+ */
+class ScoringAuditRegressionTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->createSchema();
+    }
+
+    public function test_open_ended_double_gives_every_partner_pair_once_before_repeating_any(): void
+    {
+        [$session, $host] = $this->createSession(8, 2, 'Total 21 Points');
+
+        for ($round = 1; $round < 12; $round++) {
+            $this->completeRoundAndAdvance($session, $host, $round);
+        }
+
+        $partnerCounts = [];
+        $firstSevenRoundPairs = [];
+        foreach ($this->scheduledRounds($session) as $round => $roundData) {
+            foreach ($roundData['matches'] as $match) {
+                foreach (['team_a', 'team_b'] as $side) {
+                    $pair = $this->teamIds($match[$side]);
+                    $key = implode('-', $pair);
+                    $partnerCounts[$key] = ($partnerCounts[$key] ?? 0) + 1;
+                    if ($round <= 7) {
+                        $firstSevenRoundPairs[] = $key;
+                    }
+                }
+            }
+        }
+
+        $this->assertCount(12, $this->scheduledRounds($session));
+        $this->assertCount(28, array_unique($firstSevenRoundPairs), '8 pemain / 7 ronde: setiap pasangan partner tepat sekali.');
+        $this->assertSame(2, max($partnerCounts), 'Setelah semua pasangan terpakai, partner yang sama tidak boleh main bareng terus.');
+    }
+
+    public function test_open_ended_double_rotates_rest_evenly(): void
+    {
+        [$session, $host, $players] = $this->createSession(6, 1, 'Total 21 Points');
+
+        for ($round = 1; $round < 6; $round++) {
+            $this->completeRoundAndAdvance($session, $host, $round);
+        }
+
+        $playCounts = array_fill_keys(array_map(fn (Player $player) => (int) $player->player_id, $players), 0);
+        foreach ($this->scheduledRounds($session) as $roundData) {
+            foreach ($roundData['matches'] as $match) {
+                foreach (array_merge($this->teamIds($match['team_a']), $this->teamIds($match['team_b'])) as $playerId) {
+                    $playCounts[$playerId]++;
+                }
+            }
+        }
+
+        $this->assertSame(array_fill_keys(array_keys($playCounts), 4), $playCounts, '6 pemain / 1 court / 6 ronde: semua main 4 kali.');
+    }
+
+    public function test_pausing_a_player_with_expired_schedule_cache_keeps_past_round_teams(): void
+    {
+        [$session, $host, $players] = $this->createSession(5, 1, 'Total 21 Points');
+        $drawingId = (int) DB::table('tb_drawing')->where('session_id', $session->session_id)->value('drawing_id');
+        $matchId = DB::table('tb_match')->insertGetId([
+            'drawing_id' => $drawingId,
+            'nomor_match' => 1,
+            'status_match' => 'Completed',
+            'hasil_pertandingan' => 'Game Score 11 - 10',
+        ]);
+        foreach ([0 => 'A', 1 => 'A', 2 => 'B', 3 => 'B'] as $index => $side) {
+            DB::table('tb_match_participant')->insert(['match_id' => $matchId, 'player_id' => $players[$index]->player_id, 'side' => $side]);
+        }
+        $session->update(['active_round' => 'round_2']);
+        Cache::forget("drawing.schedule_{$session->session_id}");
+
+        $this->actingAs($host)->post(route('scoring.manage-player-status'), [
+            'game_id' => $session->session_id,
+            'player_id' => $players[4]->player_id,
+            'action' => 'pause',
+            'reason' => 'cedera',
+        ])->assertOk()->assertJson(['success' => true]);
+
+        $roundOne = $this->scheduledRounds($session)[1]['matches'][0];
+        $this->assertSame([(int) $players[0]->player_id, (int) $players[1]->player_id], $this->teamIds($roundOne['team_a']));
+        $this->assertSame([(int) $players[2]->player_id, (int) $players[3]->player_id], $this->teamIds($roundOne['team_b']));
+    }
+
+    public function test_team_format_with_more_matches_than_courts_starts_next_round_with_fresh_match(): void
+    {
+        [$session, $host] = $this->createSession(8, 1, 'Total 21 Points', 'Team Americano');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        foreach ([1, 2] as $matchNumber) {
+            $this->postPoints($host, $session, 'round_1', $matchNumber, 2, array_fill(0, 21, 'A'))->assertJson(['status' => 'completed']);
+        }
+        $this->advanceRound($session, $host, 1);
+
+        $response = $this->postPoints($host, $session, 'round_2', 1, 2, ['A']);
+
+        $response->assertOk()->assertJson(['success' => true, 'games_a' => 1, 'games_b' => 0, 'status' => 'in_progress']);
+        $response->assertJsonMissingPath('already_completed');
+        $this->assertDatabaseHas('tb_match', ['nomor_match' => 3, 'status_match' => 'In Progress']);
+        $this->assertDatabaseHas('tb_match', ['nomor_match' => 2, 'status_match' => 'Completed']);
+    }
+
+    public function test_mexicano_rotates_rest_instead_of_benching_the_bottom_ranked(): void
+    {
+        [$session, $host, $players] = $this->createSession(6, 1, 'Total 21 Points', 'Mexicano');
+
+        for ($round = 1; $round < 5; $round++) {
+            $this->completeRoundAndAdvance($session, $host, $round);
+        }
+
+        $restCounts = $this->restCounts($session, $players);
+        $this->assertCount(5, $this->scheduledRounds($session));
+        $this->assertLessThanOrEqual(2, max($restCounts), '6 pemain / 1 court / 5 ronde: jatah istirahat bergilir, maksimal 2 kali.');
+    }
+
+    public function test_team_mexicano_plays_every_team_pair_and_rotates_the_odd_team_out(): void
+    {
+        [$session, $host, $players] = $this->createSession(10, 1, 'Total 21 Points', 'Team Mexicano');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+
+        for ($round = 1; $round < 5; $round++) {
+            $this->completeRoundAndAdvance($session, $host, $round);
+        }
+
+        $rounds = $this->scheduledRounds($session);
+        $this->assertSame([2, 2, 2, 2, 2], array_values(array_map(fn (array $round) => count($round['matches']), $rounds)));
+        $this->assertSame(array_fill(0, 10, 1), array_values($this->restCounts($session, $players)), '5 tim / 5 ronde: tiap tim istirahat tepat sekali.');
+    }
+
+    public function test_mexicano_next_round_uses_database_standings_when_live_score_cache_expired(): void
+    {
+        [$session, $host] = $this->createSession(8, 2, 'Total 21 Points', 'Mexicano');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        [$courtOne, $courtTwo] = $this->scheduledRounds($session)[1]['matches'];
+        $this->postPoints($host, $session, 'round_1', 1, 2, array_fill(0, 21, 'A'))->assertJson(['status' => 'completed']);
+        $this->postPoints($host, $session, 'round_1', 2, 2, array_merge(array_fill(0, 11, 'A'), array_fill(0, 10, 'B')))->assertJson(['status' => 'completed']);
+        Cache::forget("scoring.game_{$session->session_id}");
+
+        $this->advanceRound($session, $host, 1);
+
+        $nextCourtOne = $this->scheduledRounds($session)[2]['matches'][0];
+        $expectedTopFour = array_merge($this->teamIds($courtOne['team_a']), $this->teamIds($courtTwo['team_a']));
+        sort($expectedTopFour);
+        $this->assertSame($expectedTopFour, $this->teamIds(array_merge($nextCourtOne['team_a'], $nextCourtOne['team_b'])));
+    }
+
+    public function test_session_member_cannot_record_scores_and_gets_403(): void
+    {
+        [$session, , $players] = $this->createSession(4, 1, 'Standard 6');
+        $member = User::find($players[3]->user_id);
+
+        $response = $this->postPoints($member, $session, 'round_1', 1, 1, ['B']);
+
+        $response->assertForbidden()->assertJson(['success' => false]);
+        $this->assertDatabaseCount('tb_match', 0);
+    }
+
+    public function test_completion_request_on_unfinished_score_keeps_match_in_progress(): void
+    {
+        [$session, $host] = $this->createSession(4, 1, 'Standard 6');
+        $this->postPoints($host, $session, 'round_1', 1, 1, array_fill(0, 4, 'A'))->assertJson(['games_a' => 1, 'games_b' => 0]);
+
+        $response = $this->actingAs($host)->postJson(route('scoring.update-score'), [
+            'game_id' => $session->session_id, 'round' => 'round_1', 'match_key' => 'round_1', 'court' => 1,
+            'action' => 'completion', 'winner_team' => 'Team B', 'games_a' => 1, 'games_b' => 0,
+        ]);
+
+        $response->assertOk()->assertJson(['games_a' => 1, 'games_b' => 0, 'status' => 'in_progress', 'winner_team' => null]);
+    }
+
+    public function test_completion_snapshot_keeps_final_score_and_server_decides_winner(): void
+    {
+        [$session, $host] = $this->createSession(4, 1, 'Total 21 Points');
+
+        $response = $this->actingAs($host)->postJson(route('scoring.update-score'), [
+            'game_id' => $session->session_id, 'round' => 'round_1', 'match_key' => 'round_1', 'court' => 1,
+            'action' => 'completion', 'status' => 'completed', 'winner_team' => 'Team B', 'games_a' => 11, 'games_b' => 10,
+        ]);
+
+        $response->assertOk()->assertJson(['games_a' => 11, 'games_b' => 10, 'status' => 'completed', 'winner_team' => 'Team A']);
+    }
+
+    public function test_undo_cannot_restore_a_score_the_match_never_had(): void
+    {
+        [$session, $host] = $this->createSession(4, 1, 'Standard 6');
+
+        $response = $this->actingAs($host)->postJson(route('scoring.update-score'), [
+            'game_id' => $session->session_id, 'round' => 'round_1', 'match_key' => 'round_1', 'court' => 1,
+            'action' => 'batch_events', 'client_id' => 'regression', 'client_seq' => 1,
+            'events' => [['action' => 'undo', 'event_id' => 'undo-1', 'games_a' => 5, 'games_b' => 0, 'idx_a' => 3]],
+        ]);
+
+        $response->assertOk()->assertJson(['games_a' => 0, 'games_b' => 0, 'status' => 'in_progress']);
+    }
+
+    public function test_host_undo_reopens_finished_match_while_its_round_is_active(): void
+    {
+        [$session, $host] = $this->createSession(4, 1, 'Total 21 Points');
+        // 11-9, then the final point is mis-tapped for B
+        $this->postPoints($host, $session, 'round_1', 1, 1, [...array_fill(0, 11, 'A'), ...array_fill(0, 10, 'B')])
+            ->assertJson(['games_a' => 11, 'games_b' => 10, 'status' => 'completed']);
+
+        $response = $this->actingAs($host)->postJson(route('scoring.update-score'), [
+            'game_id' => $session->session_id, 'round' => 'round_1', 'match_key' => 'round_1', 'court' => 1,
+            'action' => 'batch_events', 'client_id' => 'regression', 'client_seq' => 1,
+            'events' => [['action' => 'undo', 'event_id' => 'undo-final', 'games_a' => 11, 'games_b' => 9]],
+        ]);
+
+        $response->assertOk()->assertJson(['games_a' => 11, 'games_b' => 9, 'status' => 'in_progress', 'winner_team' => null]);
+        $this->assertDatabaseHas('tb_match', ['nomor_match' => 1, 'status_match' => 'In Progress', 'winner_team' => null]);
+        $this->postPoints($host, $session, 'round_1', 1, 1, ['A'])
+            ->assertJson(['games_a' => 12, 'games_b' => 9, 'status' => 'completed', 'winner_team' => 'Team A']);
+    }
+
+    public function test_undo_cannot_reopen_finished_match_once_next_round_is_created(): void
+    {
+        [$session, $host] = $this->createSession(4, 1, 'Total 21 Points');
+        $this->postPoints($host, $session, 'round_1', 1, 1, [...array_fill(0, 11, 'A'), ...array_fill(0, 10, 'B')]);
+        $this->advanceRound($session, $host, 1);
+
+        $response = $this->actingAs($host)->postJson(route('scoring.update-score'), [
+            'game_id' => $session->session_id, 'round' => 'round_1', 'match_key' => 'round_1', 'court' => 1,
+            'action' => 'batch_events', 'client_id' => 'regression', 'client_seq' => 1,
+            'events' => [['action' => 'undo', 'event_id' => 'undo-late', 'games_a' => 11, 'games_b' => 9]],
+        ]);
+
+        $response->assertOk()->assertJson(['games_a' => 11, 'games_b' => 10, 'already_completed' => true]);
+        $this->assertDatabaseHas('tb_match', ['nomor_match' => 1, 'status_match' => 'Completed', 'winner_team' => 'Team A']);
+    }
+
+    public function test_session_cannot_finish_while_another_court_of_the_last_round_is_still_playing(): void
+    {
+        [$session, $host] = $this->createSession(8, 2, 'Total 21 Points');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        $this->postPoints($host, $session, 'round_1', 1, 2, [...array_fill(0, 11, 'A'), ...array_fill(0, 10, 'B')])
+            ->assertJson(['status' => 'completed']);
+        $this->postPoints($host, $session, 'round_1', 2, 2, [...array_fill(0, 5, 'A'), ...array_fill(0, 3, 'B')])
+            ->assertJson(['games_a' => 5, 'games_b' => 3, 'status' => 'in_progress']);
+        $finish = fn () => $this->actingAs($host)->post(route('scoring.finish'), [
+            'game_id' => $session->session_id, 'round' => 'round_1', 'match_key' => 'round_1_court_1',
+        ]);
+
+        $finish()->assertSessionHasErrors('score');
+        $this->assertSame('In Progress', $session->fresh()->status_session);
+
+        $this->postPoints($host, $session, 'round_1', 2, 2, array_fill(0, 13, 'A'))->assertJson(['status' => 'completed']);
+        $finish()->assertRedirect(route('scoring.recap', $session->session_id));
+        $this->assertSame('Finished', $session->fresh()->status_session);
+    }
+
+    public function test_recap_keeps_players_with_the_same_name_as_separate_rows(): void
+    {
+        [$session, $host, $players] = $this->createSession(4, 1, 'Total 21 Points');
+        $players[2]->update(['nama' => 'P1']);
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        $this->postPoints($host, $session, 'round_1', 1, 1, [...array_fill(0, 15, 'A'), ...array_fill(0, 6, 'B')])
+            ->assertJson(['status' => 'completed']);
+
+        $rows = collect($this->actingAs($host)->get(route('scoring.recap', $session->session_id))->assertOk()->viewData('rankedPlayers'));
+
+        $this->assertCount(4, $rows);
+        $sameName = $rows->where('name', 'P1')->sortBy('player_id')->values();
+        $this->assertSame([(int) $players[0]->player_id, (int) $players[2]->player_id], $sameName->pluck('player_id')->map('intval')->all());
+        $this->assertSame([1, 1], $sameName->pluck('matches')->all(), 'Tiap pemain bernama sama hanya menghitung match miliknya sendiri.');
+    }
+
+    public function test_kudos_need_a_session_player_recipient_and_a_known_badge_but_spectators_may_give_them(): void
+    {
+        $outsider = User::create(['nama' => 'Outsider', 'email' => 'out_'.uniqid().'@matcha.test', 'role' => 'member', 'password' => bcrypt('secret')]);
+        // Same name as session player P3, created first so a global name lookup would pick it
+        $namesake = Player::create(['user_id' => $outsider->user_id, 'nama' => 'P3', 'gender' => 'Male', 'level' => 'Intermediate']);
+        [$session, , $players] = $this->createSession(4, 1, 'Total 21 Points');
+        $member = User::find($players[1]->user_id);
+        $giveKudos = fn (User $giver, array $data) => $this->actingAs($giver)->postJson(route('scoring.kudos.toggle'), [
+            'session_id' => $session->session_id, 'player_name' => 'P3', 'badge' => '🎾 Super Forehand', ...$data,
+        ]);
+
+        $giveKudos($member, ['player_id' => $namesake->player_id])->assertUnprocessable();
+        $giveKudos($member, ['badge' => 'Spam Badge'])->assertUnprocessable();
+        $giveKudos($member, [])->assertOk()->assertJson(['active' => true, 'count' => 1]);
+        // Spectator (not host, not a session player) may give kudos to a session player
+        $giveKudos($outsider, ['player_id' => $players[2]->player_id])->assertOk()->assertJson(['active' => true, 'count' => 2]);
+
+        $this->assertDatabaseCount('tb_kudos', 2);
+        $this->assertDatabaseHas('tb_kudos', ['giver_user_id' => $member->user_id, 'recipient_player_id' => $players[2]->player_id, 'recipient_name' => 'P3']);
+        $this->assertDatabaseHas('tb_kudos', ['giver_user_id' => $outsider->user_id, 'recipient_player_id' => $players[2]->player_id, 'recipient_name' => 'P3']);
+    }
+
+    /**
+     * @param  array<int, Player>  $players
+     * @return array<int, int> rest count keyed by player ID
+     */
+    private function restCounts(SessionModel $session, array $players): array
+    {
+        $restCounts = array_fill_keys(array_map(fn (Player $player) => (int) $player->player_id, $players), 0);
+        foreach ($this->scheduledRounds($session) as $roundData) {
+            $playing = [];
+            foreach ($roundData['matches'] as $match) {
+                $playing = array_merge($playing, $this->teamIds($match['team_a']), $this->teamIds($match['team_b']));
+            }
+            foreach (array_diff(array_keys($restCounts), $playing) as $restingId) {
+                $restCounts[$restingId]++;
+            }
+        }
+
+        return $restCounts;
+    }
+
+    /** Post one batch of add_point events like the live console does. */
+    private function postPoints(User $host, SessionModel $session, string $round, int $matchNumber, int $matchCount, array $teams): TestResponse
+    {
+        return $this->actingAs($host)->postJson(route('scoring.update-score'), [
+            'game_id' => $session->session_id,
+            'round' => $round,
+            'match_key' => ScoringService::buildMatchKey($round, $matchNumber, $matchCount),
+            'court' => $matchNumber,
+            'action' => 'batch_events',
+            'client_id' => 'regression',
+            'client_seq' => 1,
+            'events' => array_map(fn (string $team) => ['action' => 'add_point', 'team' => $team, 'event_id' => uniqid('ev', true)], $teams),
+        ]);
+    }
+
+    /**
+     * @return array{0: SessionModel, 1: User, 2: array<int, Player>}
+     */
+    private function createSession(int $playerCount, int $courtCount, string $scoringSystem, string $format = 'Americano'): array
+    {
+        $host = User::create(['nama' => 'Host', 'email' => 'host_'.uniqid().'@matcha.test', 'role' => 'host', 'password' => bcrypt('secret')]);
+        $session = SessionModel::create([
+            'sport_id' => 1,
+            'host_user_id' => $host->user_id,
+            'nama_session' => 'Audit Regression',
+            'scoring_system' => $scoringSystem,
+            'status_session' => 'In Progress',
+            'jenis_permainan' => 'Double',
+            'jumlah_pemain' => $playerCount,
+        ]);
+        for ($c = 1; $c <= $courtCount; $c++) {
+            $court = Court::create(['nama_court' => "Court {$c}", 'venue_id' => 1]);
+            DB::table('tb_session_court')->insert(['session_id' => $session->session_id, 'court_id' => $court->court_id]);
+        }
+
+        $players = [];
+        for ($p = 1; $p <= $playerCount; $p++) {
+            $user = $p === 1 ? $host : User::create(['nama' => "U{$p}", 'email' => "u{$p}_".uniqid().'@matcha.test', 'role' => 'member', 'password' => bcrypt('secret')]);
+            $player = Player::create(['user_id' => $user->user_id, 'nama' => "P{$p}", 'gender' => 'Male', 'level' => 'Intermediate']);
+            DB::table('tb_session_player')->insert(['session_id' => $session->session_id, 'player_id' => $player->player_id]);
+            $players[] = $player;
+        }
+
+        $formatId = DB::table('tb_match_format')->insertGetId(['nama_format' => $format]);
+        DB::table('tb_drawing')->insert(['session_id' => $session->session_id, 'match_format_id' => $formatId, 'tanggal_drawing' => now()->toDateString()]);
+
+        return [$session, $host, $players];
+    }
+
+    /** Mark every court of the round completed in the live score cache, then ask for the next round. */
+    private function completeRoundAndAdvance(SessionModel $session, User $host, int $round): void
+    {
+        // Live console keys follow the round's match count (team formats can exceed the court count)
+        $matchCount = count($this->scheduledRounds($session)[$round]['matches'] ?? [])
+            ?: DB::table('tb_session_court')->where('session_id', $session->session_id)->count();
+        $cacheKey = "scoring.game_{$session->session_id}";
+        $scores = Cache::get($cacheKey, []);
+        for ($match = 1; $match <= $matchCount; $match++) {
+            $scores[ScoringService::buildMatchKey("round_{$round}", $match, $matchCount)] = ['status' => 'completed', 'games_a' => 11, 'games_b' => 10];
+        }
+        Cache::put($cacheKey, $scores, now()->addHour());
+
+        $this->advanceRound($session, $host, $round);
+    }
+
+    private function advanceRound(SessionModel $session, User $host, int $round): void
+    {
+        $this->actingAs($host)->post(route('scoring.next-round'), [
+            'game_id' => $session->session_id,
+            'current_round' => "round_{$round}",
+            'next_round' => 'round_'.($round + 1),
+        ])->assertRedirect(route('games.drawing', ['id' => $session->session_id, 'round' => $round + 1]));
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    private function scheduledRounds(SessionModel $session): array
+    {
+        return Cache::get("drawing.schedule_{$session->session_id}")['rounds'] ?? [];
+    }
+
+    /** @return array<int, int> */
+    private function teamIds(array $team): array
+    {
+        // Team rounds from TeamAmericanoService store the side as {players: [...]}
+        $ids = array_map(fn (array $player) => (int) ($player['id'] ?? $player['player_id']), $team['players'] ?? $team);
+        sort($ids);
+
+        return $ids;
+    }
+
+    private function createSchema(): void
+    {
+        Schema::create('tb_sport', function ($t) {
+            $t->id('sport_id');
+            $t->string('nama_sport')->default('Padel');
+            $t->timestamps();
+        });
+        Schema::create('tb_venue', function ($t) {
+            $t->id('venue_id');
+            $t->string('nama_venue')->default('Arena');
+            $t->timestamps();
+        });
+        Schema::create('tb_user', function ($t) {
+            $t->id('user_id');
+            $t->string('nama')->default('User');
+            $t->string('no_hp')->nullable();
+            $t->string('email')->unique();
+            $t->string('password')->default('password');
+            $t->string('role')->default('member');
+            $t->timestamps();
+        });
+        Schema::create('tb_session', function ($t) {
+            $t->id('session_id');
+            $t->unsignedBigInteger('host_user_id')->nullable();
+            $t->unsignedBigInteger('sport_id')->nullable();
+            $t->unsignedBigInteger('venue_id')->nullable();
+            $t->string('nama_session')->default('Session');
+            $t->string('scoring_system')->default('Total of 3');
+            $t->string('waktu_session')->nullable();
+            $t->dateTime('datetime')->nullable();
+            $t->string('status_session')->default('In Progress');
+            $t->integer('jumlah_pemain')->default(4);
+            $t->string('jenis_permainan')->default('Single');
+            $t->string('active_round', 32)->nullable();
+            $t->string('rank_by')->default('point');
+            $t->string('share_token')->nullable();
+            $t->timestamps();
+        });
+        Schema::create('tb_court', function ($t) {
+            $t->id('court_id');
+            $t->unsignedBigInteger('venue_id')->nullable();
+            $t->string('nama_court');
+            $t->timestamps();
+        });
+        Schema::create('tb_session_court', function ($t) {
+            $t->unsignedBigInteger('session_id');
+            $t->unsignedBigInteger('court_id');
+        });
+        Schema::create('tb_player', function ($t) {
+            $t->id('player_id');
+            $t->unsignedBigInteger('user_id')->nullable();
+            $t->unsignedBigInteger('community_id')->nullable();
+            $t->string('nama');
+            $t->integer('usia')->nullable();
+            $t->string('gender')->nullable();
+            $t->string('level')->nullable();
+            $t->float('rating')->nullable();
+            $t->string('no_hp')->nullable();
+            $t->string('email')->nullable();
+            $t->timestamps();
+        });
+        Schema::create('tb_session_player', function ($t) {
+            $t->unsignedBigInteger('session_id');
+            $t->unsignedBigInteger('player_id');
+            $t->string('status')->default('active');
+            $t->dateTime('withdrawn_at')->nullable();
+            $t->text('withdrawn_reason')->nullable();
+            $t->unsignedBigInteger('withdrawn_match_id')->nullable();
+        });
+        Schema::create('tb_match_format', function ($t) {
+            $t->id('match_format_id');
+            $t->string('nama_format')->default('americano');
+            $t->timestamps();
+        });
+        Schema::create('tb_drawing', function ($t) {
+            $t->id('drawing_id');
+            $t->unsignedBigInteger('session_id');
+            $t->unsignedBigInteger('match_format_id')->default(1);
+            $t->date('tanggal_drawing')->nullable();
+            $t->time('jam_drawing')->nullable();
+            $t->timestamps();
+        });
+        Schema::create('tb_match', function ($t) {
+            $t->id('match_id');
+            $t->unsignedBigInteger('drawing_id');
+            $t->unsignedBigInteger('court_id')->nullable();
+            $t->integer('nomor_match');
+            $t->string('status_match')->default('In Progress');
+            $t->dateTime('waktu_mulai')->nullable();
+            $t->dateTime('waktu_selesai')->nullable();
+            $t->string('hasil_pertandingan')->nullable();
+            $t->string('winner_team')->nullable();
+            $t->string('stop_type')->nullable();
+            $t->text('stop_reason')->nullable();
+            $t->unsignedBigInteger('stopped_by_user_id')->nullable();
+            $t->dateTime('stopped_at')->nullable();
+            $t->text('withdrawn_player_ids')->nullable();
+            $t->text('player_notes')->nullable();
+            $t->integer('version')->nullable();
+            $t->string('last_event_id')->nullable();
+            $t->timestamps();
+        });
+        Schema::create('tb_match_participant', function ($t) {
+            $t->unsignedBigInteger('match_id');
+            $t->unsignedBigInteger('player_id');
+            $t->string('side');
+            $t->primary(['match_id', 'player_id']);
+        });
+        Schema::create('tb_score', function ($t) {
+            $t->id('score_id');
+            $t->unsignedBigInteger('match_id');
+            $t->integer('set_number')->default(1);
+            $t->integer('game_number')->default(1);
+            $t->string('point_score_a')->default('0');
+            $t->string('point_score_b')->default('0');
+            $t->integer('game_score_a')->default(0);
+            $t->integer('game_score_b')->default(0);
+            $t->integer('set_score_a')->default(0);
+            $t->integer('set_score_b')->default(0);
+            $t->integer('score_side_a')->default(0);
+            $t->integer('score_side_b')->default(0);
+            $t->string('scoring_system')->default('Total of 3');
+            $t->string('status_score')->default('In Progress');
+            $t->integer('version')->nullable();
+            $t->string('last_event_id')->nullable();
+            $t->timestamps();
+        });
+        Schema::create('tb_kudos', function ($t) {
+            $t->id('kudos_id');
+            $t->unsignedBigInteger('session_id')->index();
+            $t->unsignedBigInteger('giver_user_id')->nullable()->index();
+            $t->unsignedBigInteger('recipient_player_id')->nullable()->index();
+            $t->string('recipient_name')->index();
+            $t->string('badge');
+            $t->timestamps();
+        });
+    }
+}

@@ -527,7 +527,7 @@
         <div class="space-y-3">
             @php
                 $allKudosPlayers = !empty($rankedPlayers) ? $rankedPlayers : ($game['participants'] ?? []);
-                $kudosBadges = ['🎾 Super Forehand', '🛡️ Solid Defense', '🤝 Fun Partner', '💥 Killer Smash', '⭐ MVP Play', '✨ Fair Play'];
+                $kudosBadges = \App\Models\Kudos::BADGES;
             @endphp
             @foreach($allKudosPlayers as $player)
             @php
@@ -1234,7 +1234,8 @@
                     }
                 }
             } else {
-                console.warn('Gagal simpan kudos ke database:', await res.text());
+                const errorBody = await res.text();
+                console.warn('Gagal simpan kudos ke database:', errorBody);
                 // Rollback jika terjadi kesalahan server
                 if (isCurrentlyActive) {
                     button.classList.add('bg-[#063B00]', 'text-white', 'border-[#063B00]');
@@ -1247,7 +1248,9 @@
                 }
                 renderStoryKudos();
                 if (typeof showToast === 'function') {
-                    showToast('Gagal menyimpan kudos ke server. Silakan coba lagi.');
+                    let serverMessage = '';
+                    try { serverMessage = JSON.parse(errorBody).message || ''; } catch (e) {}
+                    showToast(serverMessage || 'Gagal menyimpan kudos ke server. Silakan coba lagi.');
                 }
             }
         } catch (e) {

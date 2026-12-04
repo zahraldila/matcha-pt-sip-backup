@@ -191,8 +191,13 @@ class DrawingAndScoringLogicTest extends TestCase
 
         $noTb = ScoringService::detectScoringSystem('Standard 6 No TB');
         $this->assertFalse($noTb['tiebreak']);
-        $this->assertTrue(ScoringService::isMatchCompleted(6, 5, $noTb), 'Tanpa tie-break: 6-5 sudah mengakhiri set.');
+        $this->assertTrue(ScoringService::isMatchCompleted(6, 4, $noTb));
+        $this->assertFalse(ScoringService::isMatchCompleted(6, 5, $noTb), 'Advantage set: 6-5 belum selesai (selisih dua).');
+        $this->assertTrue(ScoringService::isMatchCompleted(7, 5, $noTb));
         $this->assertFalse(ScoringService::isTiebreakGame(6, 6, $noTb));
+        $this->assertFalse(ScoringService::isMatchCompleted(7, 6, $noTb), 'Advantage set: tanpa tie-break, 7-6 belum selesai.');
+        $this->assertTrue(ScoringService::isMatchCompleted(8, 6, $noTb));
+        $this->assertSame('Team B', ScoringService::determineMatchWinner(6, 8, $noTb));
 
         $four = ScoringService::detectScoringSystem('Standard 4');
         $this->assertTrue(ScoringService::isMatchCompleted(4, 2, $four));
@@ -1526,7 +1531,7 @@ class DrawingAndScoringLogicTest extends TestCase
         [$session, $hostUser, $hostPlayer, $memberUsers] = $this->createTestSession('Single', 2);
         $member = $memberUsers[0]['user'];
 
-        $this->actingAs($member);
+        $this->actingAs($hostUser);
 
         $controller = new ScoringController;
         $request = new Request([
@@ -1542,7 +1547,7 @@ class DrawingAndScoringLogicTest extends TestCase
         ]);
 
         $updateResp = $controller->updateScore($request);
-        $this->assertTrue($updateResp->getData()->success, 'Member yang berpartisipasi harus dapat menginput skor.');
+        $this->assertTrue($updateResp->getData()->success, 'Host harus dapat menginput skor (member tidak lagi boleh, lihat ScoringAuditRegressionTest).');
 
         // GET score
         \Illuminate\Support\Facades\Request::replace(['match_key' => 'round_1_court_1']);

@@ -1560,7 +1560,7 @@ class GameController extends Controller
                                 })
                                 ->max('nomor_match');
                             if ($maxNomor && $courtCount > 0) {
-                                $effectiveRound = max(1, intdiv((int) $maxNomor - 1, $courtCount) + 1);
+                                $effectiveRound = max(1, intdiv((int) $maxNomor - 1, ScoringService::matchSlotsPerRound($dbSession)) + 1);
                             }
                         }
                     }
@@ -1699,7 +1699,7 @@ class GameController extends Controller
         }
 
         // Tentukan progres, aksesibilitas, dan status setiap ronde (Tahap 2)
-        $roundsProgress = ScoringService::resolveRoundsProgress((int) $game['id'], $rounds, $savedScores, $courtCount);
+        $roundsProgress = ScoringService::resolveRoundsProgress((int) $game['id'], $rounds, $savedScores, ScoringService::matchSlotsPerRound($dbSession));
         $roundAccess = $roundsProgress['access'];
         $roundStatus = $roundsProgress['status'];
 

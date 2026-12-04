@@ -2167,7 +2167,7 @@ class EndMatchFeatureTest extends TestCase
 
         $freshMatchC2 = GameMatch::find($matchC2->match_id);
         $this->assertSame('Completed', $freshMatchC2->status_match, 'Status match 2 harus tetap Completed');
-        $this->assertSame('team_a', $freshMatchC2->winner_team);
+        $this->assertSame('Team A', $freshMatchC2->winner_team, 'Pemenang dihitung server dari skor, bukan dari winner_team client');
 
         // F. Pemulihan kapasitas court konfigurasi sesi: Ronde 3 memiliki 2 match (2 court aktif)
         $r3Matches = $roundsAfter[3]['matches'] ?? [];

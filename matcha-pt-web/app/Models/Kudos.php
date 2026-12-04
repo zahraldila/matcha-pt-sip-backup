@@ -13,6 +13,8 @@ class Kudos extends Model
 
     protected $primaryKey = 'kudos_id';
 
+    public const BADGES = ['🎾 Super Forehand', '🛡️ Solid Defense', '🤝 Fun Partner', '💥 Killer Smash', '⭐ MVP Play', '✨ Fair Play'];
+
     protected $fillable = [
         'session_id',
         'giver_user_id',

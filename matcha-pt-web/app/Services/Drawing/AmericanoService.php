@@ -21,6 +21,7 @@ class AmericanoService
      * @param  array<string, int>  $previousOpponentHistory  Previously played opponent pairs for Single mode
      * @param  array<int, array{played:int, rested:int, last_rest_round:int}>  $rotationHistory  Frozen-round rotation stats keyed by player ID
      * @param  int  $startingRoundNumber  Absolute round number for the first generated round
+     * @param  array<string, int>  $previousPartnerHistory  Partner pair counts for Double mode, keyed by pairKey()
      */
     public function generateRounds(
         array $players,
@@ -29,7 +30,8 @@ class AmericanoService
         string $mode = 'Double',
         array $previousOpponentHistory = [],
         array $rotationHistory = [],
-        int $startingRoundNumber = 1
+        int $startingRoundNumber = 1,
+        array $previousPartnerHistory = []
     ): array {
         if (strtolower($mode) === 'single') {
             return $this->generateSingleRounds(
@@ -42,11 +44,19 @@ class AmericanoService
             );
         }
 
-        return $this->generateDoubleRounds($players, $courtCount, $roundCount);
+        return $this->generateDoubleRounds(
+            $players,
+            $courtCount,
+            $roundCount,
+            $previousOpponentHistory,
+            $rotationHistory,
+            $startingRoundNumber,
+            $previousPartnerHistory
+        );
     }
 
     // =========================================================================
-    // DOUBLE (2 vs 2) — Original algorithm, preserved unchanged
+    // DOUBLE (2 vs 2) — Original algorithm, seeded with frozen-round history when regenerating
     // =========================================================================
 
     /**
@@ -62,9 +72,20 @@ class AmericanoService
      * @param  array  $players  Array of player models, associative arrays, or player names
      * @param  int  $courtCount  Number of available courts
      * @param  int|null  $roundCount  Optional number of rounds (defaults to 3, max N-1)
+     * @param  array<string, int>  $previousOpponentHistory  Opponent pair counts from frozen rounds
+     * @param  array<int, array{played:int, rested:int, last_rest_round:int}>  $rotationHistory  Frozen-round rotation stats keyed by player ID
+     * @param  int  $startingRoundNumber  Absolute round number for the first generated round
+     * @param  array<string, int>  $previousPartnerHistory  Partner pair counts from frozen rounds
      */
-    private function generateDoubleRounds(array $players, int $courtCount, ?int $roundCount = null): array
-    {
+    private function generateDoubleRounds(
+        array $players,
+        int $courtCount,
+        ?int $roundCount = null,
+        array $previousOpponentHistory = [],
+        array $rotationHistory = [],
+        int $startingRoundNumber = 1,
+        array $previousPartnerHistory = []
+    ): array {
         $playerCount = count($players);
 
         // Validation
@@ -92,21 +113,21 @@ class AmericanoService
         }
 
         // Tracking structures
-        $partnerHistory = []; // "minId-maxId" => true
-        $opponentHistory = []; // "minId-maxId" => count
-        $playCounts = array_fill_keys(array_keys($normalizedPlayers), 0);
-        $restCounts = array_fill_keys(array_keys($normalizedPlayers), 0);
-        $lastRestedRound = array_fill_keys(array_keys($normalizedPlayers), -1);
+        $partnerHistory = $previousPartnerHistory; // "minId-maxId" => count
+        $opponentHistory = $previousOpponentHistory; // "minId-maxId" => count
+        [$playCounts, $restCounts, $lastRestedRound] = $this->seedRotationCounts($normalizedPlayers, $rotationHistory);
 
         $rounds = [];
 
         for ($r = 1; $r <= $totalRounds; $r++) {
+            $absoluteRound = $startingRoundNumber + $r - 1;
+
             // Select active players and resting players for this round
             $selection = $this->selectActiveAndResting(
                 $normalizedPlayers,
                 $activePerRound,
                 $restingPerRound,
-                $r,
+                $absoluteRound,
                 $playCounts,
                 $restCounts,
                 $lastRestedRound
@@ -188,7 +209,7 @@ class AmericanoService
             }
             foreach ($restingPlayers as $p) {
                 $restCounts[$p['_idx']]++;
-                $lastRestedRound[$p['_idx']] = $r;
+                $lastRestedRound[$p['_idx']] = $absoluteRound;
             }
 
             // Construct round payload
@@ -283,17 +304,7 @@ class AmericanoService
 
         // Tracking structures
         $opponentHistory = $previousOpponentHistory; // "minId-maxId" => count (how many times these two have faced each other)
-        $playCounts = [];
-        $restCounts = [];
-        $lastRestedRound = [];
-        foreach ($normalizedPlayers as $index => $player) {
-            $history = $rotationHistory[$player['id']] ?? [];
-            $playCounts[$index] = (int) ($history['played'] ?? 0);
-            $restCounts[$index] = (int) ($history['rested'] ?? 0);
-            $lastRestedRound[$index] = isset($history['last_rest_round'])
-                ? (int) $history['last_rest_round']
-                : -1;
-        }
+        [$playCounts, $restCounts, $lastRestedRound] = $this->seedRotationCounts($normalizedPlayers, $rotationHistory);
 
         $rounds = [];
 
@@ -694,19 +705,27 @@ class AmericanoService
         array $opponentHistory
     ): ?array {
         // Step A: Find all valid pair partitions where no partner repeats
+        // shortcut: greedy round-by-round search can dead-end (8 players: ~6% of draws repeat one partner in rounds 6-7), add lookahead if hosts report it
         $allPairings = [];
         $this->partitionIntoPairs($activePlayers, [], $partnerHistory, $allPairings);
 
         if (empty($allPairings)) {
             // Explicit Total of N configurations may outlive all unique partner combinations.
-            $this->partitionIntoPairs($activePlayers, [], [], $allPairings);
+            // Open-ended sessions too: then repeat the least-used partners instead of the same pair every round.
+            $this->partitionIntoPairs($activePlayers, [], $partnerHistory, $allPairings, true);
         }
 
-        // Step B: From the valid pairings, find the court assignment that minimizes repeated opponents
+        // Step B: From the valid pairings, find the court assignment with the fewest repeated partners, then opponents
         $bestMatches = null;
+        $bestPartnerCost = PHP_INT_MAX;
         $bestScore = PHP_INT_MAX;
 
         foreach ($allPairings as $pairs) {
+            $partnerCost = 0;
+            foreach ($pairs as [$first, $second]) {
+                $partnerCost += $partnerHistory[$this->pairKey($first['id'], $second['id'])] ?? 0;
+            }
+
             // $pairs has $courtCount * 2 pairs.
             // Assign pairs into courts: Pair (2*c) vs Pair (2*c + 1)
             $matches = [];
@@ -735,10 +754,11 @@ class AmericanoService
                 ];
             }
 
-            if ($roundOpponentCost < $bestScore) {
+            if ($partnerCost < $bestPartnerCost || ($partnerCost === $bestPartnerCost && $roundOpponentCost < $bestScore)) {
+                $bestPartnerCost = $partnerCost;
                 $bestScore = $roundOpponentCost;
                 $bestMatches = $matches;
-                if ($bestScore === 0) {
+                if ($bestPartnerCost === 0 && $bestScore === 0) {
                     break; // Optimal found
                 }
             }
@@ -749,13 +769,15 @@ class AmericanoService
 
     /**
      * Deterministic recursive backtracking to partition players into pairs of 2
-     * without any repeated partners.
+     * without any repeated partners. With $allowRepeats, partners may repeat and the
+     * least-used partners are tried first.
      */
     private function partitionIntoPairs(
         array $remaining,
         array $currentPairs,
         array $partnerHistory,
-        array &$results
+        array &$results,
+        bool $allowRepeats = false
     ): void {
         if (count($results) >= 15) {
             // Cap search breadth to maintain high performance
@@ -772,13 +794,17 @@ class AmericanoService
         $p1 = array_shift($remaining);
 
         // Try pairing with each of the other remaining players
-        $remainingCount = count($remaining);
-        for ($i = 0; $i < $remainingCount; $i++) {
+        $candidateIndexes = array_keys($remaining);
+        if ($allowRepeats) {
+            usort($candidateIndexes, fn ($a, $b) => ($partnerHistory[$this->pairKey($p1['id'], $remaining[$a]['id'])] ?? 0)
+                <=> ($partnerHistory[$this->pairKey($p1['id'], $remaining[$b]['id'])] ?? 0));
+        }
+        foreach ($candidateIndexes as $i) {
             $p2 = $remaining[$i];
             $key = $this->pairKey($p1['id'], $p2['id']);
 
             // Constraint: Player must not have partnered with this player before
-            if (! isset($partnerHistory[$key])) {
+            if ($allowRepeats || ! isset($partnerHistory[$key])) {
                 $newRemaining = $remaining;
                 unset($newRemaining[$i]);
                 $newRemaining = array_values($newRemaining);
@@ -786,7 +812,7 @@ class AmericanoService
                 $newPairs = $currentPairs;
                 $newPairs[] = [$p1, $p2];
 
-                $this->partitionIntoPairs($newRemaining, $newPairs, $partnerHistory, $results);
+                $this->partitionIntoPairs($newRemaining, $newPairs, $partnerHistory, $results, $allowRepeats);
             }
         }
     }
@@ -834,7 +860,7 @@ class AmericanoService
     private function recordPair(mixed $id1, mixed $id2, array &$history): void
     {
         $key = $this->pairKey($id1, $id2);
-        $history[$key] = true;
+        $history[$key] = ($history[$key] ?? 0) + 1;
     }
 
     private function recordOpponent(mixed $id1, mixed $id2, array &$history): void
@@ -843,7 +869,33 @@ class AmericanoService
         $history[$key] = ($history[$key] ?? 0) + 1;
     }
 
-    private function pairKey(mixed $id1, mixed $id2): string
+    /**
+     * Play/rest counters per normalized index, seeded from frozen-round rotation stats.
+     *
+     * @param  array<int, array{played:int, rested:int, last_rest_round:int}>  $rotationHistory
+     * @return array{0: array<int, int>, 1: array<int, int>, 2: array<int, int>}
+     */
+    private function seedRotationCounts(array $normalizedPlayers, array $rotationHistory): array
+    {
+        $playCounts = [];
+        $restCounts = [];
+        $lastRestedRound = [];
+        foreach ($normalizedPlayers as $index => $player) {
+            $history = $rotationHistory[$player['id']] ?? [];
+            $playCounts[$index] = (int) ($history['played'] ?? 0);
+            $restCounts[$index] = (int) ($history['rested'] ?? 0);
+            $lastRestedRound[$index] = isset($history['last_rest_round'])
+                ? (int) $history['last_rest_round']
+                : -1;
+        }
+
+        return [$playCounts, $restCounts, $lastRestedRound];
+    }
+
+    /**
+     * History key for two players, shared with callers that seed partner/opponent history.
+     */
+    public static function pairKey(mixed $id1, mixed $id2): string
     {
         return strcmp((string) $id1, (string) $id2) < 0
             ? "{$id1}-{$id2}"

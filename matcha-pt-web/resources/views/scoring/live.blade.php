@@ -1892,8 +1892,13 @@
     // ── Urungkan Poin: kembalikan state sebelum poin terakhir ──────────────────
     function undoPoint(cIdx) {
         let st = courtsState[cIdx];
-        if (st.matchDone || st.isStopped) {
+        // Match selesai masih bisa dikoreksi (urungkan poin terakhir) selama ronde ini belum berganti
+        if (st.isStopped || (st.matchDone && IS_VIEWING_PAST_ROUND)) {
             showToast('Skor pertandingan ini sudah selesai dan terkunci.');
+            return;
+        }
+        if (st.matchDone && st.completionSavePending) {
+            showToast('Skor final sedang disimpan. Coba lagi sebentar.');
             return;
         }
         if (!st.undoStack || st.undoStack.length === 0) {
@@ -1903,6 +1908,14 @@
         const prev = st.undoStack.pop();
         Object.assign(st, prev);
         st.isGameSyncing = false;
+        if (st.matchDone) {
+            st.matchDone = false;
+            st.winnerTeam = null;
+            st.setsA = 0;
+            st.setsB = 0;
+            st.completionSaveSucceeded = false;
+            syncRoundCompletionStatus();
+        }
 
         const tClick = performance.now();
         st.lastLocalActionTime = Date.now();
@@ -2021,8 +2034,8 @@
         const high = Math.max(gamesA, gamesB);
         const diff = Math.abs(gamesA - gamesB);
         if (SCORING_TYPE === 'standard') {
-            // Tanpa tie-break: set selesai begitu target game tercapai (6-5 sudah selesai)
-            if (!HAS_TIEBREAK) return high >= TARGET_GAMES;
+            // Tanpa tie-break = advantage set (ITF Rule 5): menang selisih dua game tanpa batas (6-5 belum selesai)
+            if (!HAS_TIEBREAK) return high >= TARGET_GAMES && diff >= 2;
             return (high >= TARGET_GAMES && diff >= 2) || (high === TARGET_GAMES + 1 && Math.min(gamesA, gamesB) === TARGET_GAMES);
         }
         if (SCORING_TYPE === 'points_total') {
@@ -2144,7 +2157,7 @@
         const lockedBadgeText = document.getElementById('lockedBadgeText_' + cIdx);
         const btnManual = document.getElementById('btnManualComplete_' + cIdx);
         const btnUndo = document.getElementById('btnUndoPoint_' + cIdx);
-        if (btnUndo) btnUndo.classList.toggle('hidden', !!(st.matchDone || st.isStopped));
+        if (btnUndo) btnUndo.classList.toggle('hidden', !!(st.isStopped || (st.matchDone && (IS_VIEWING_PAST_ROUND || !(st.undoStack || []).length))));
         const displays = getPointDisplays(cIdx);
         const courtLabel = st.courtName || ('Court ' + st.courtNum);
 
@@ -3057,6 +3070,12 @@
 
                 // 1. Cek penolakan stale / duplicate / already completed (Requirement 1 & 7)
                 if (data.stale_ignored || data.duplicate || data.already_completed || data.saved?.status === 'completed') {
+                    if (data.already_completed && batchEvents.some(e => e.action === 'undo')) {
+                        // Ronde berikutnya sudah dibuat atau sesi selesai: koreksi ditolak, muat ulang skor final resmi
+                        showToast(data.message || 'Skor final sudah terkunci.');
+                        setTimeout(() => location.reload(), 1500);
+                        return;
+                    }
                     if (isCompletionSave || data.saved?.status === 'completed' || data.already_completed) {
                         st.completionSavePending = false;
                         st.completionSaveSucceeded = true;

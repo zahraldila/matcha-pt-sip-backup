@@ -211,30 +211,50 @@ class ScoringService
             $unitsPerCourt = 4;
         }
 
-        $playableCourts = min($courtCount, intdiv(count($units), $unitsPerCourt));
-        if ($playableCourts < 1) {
+        // Format Team: semua pasangan tim main tiap ronde (bergantian di court), sama seperti ronde 1
+        $matchesPerRound = $isTeamFormat
+            ? intdiv(count($units), $unitsPerCourt)
+            : min($courtCount, intdiv(count($units), $unitsPerCourt));
+        if ($matchesPerRound < 1) {
             return null;
         }
+        $playingUnitCount = $matchesPerRound * $unitsPerCourt;
 
-        // Klasemen sementara dari ronde yang sudah dimainkan (poin = game/poin yang diraih)
+        // Klasemen sementara + jatah main dari ronde yang sudah dimainkan (poin = game/poin yang diraih)
         $scores = Cache::get("scoring.game_{$session->session_id}", []);
+        $databaseScores = null;
         $points = [];
         $wins = [];
+        $playCounts = [];
+        $restedLastRound = [];
         for ($r = 1; $r <= $freezeUpToRound; $r++) {
-            foreach (array_values($currentRounds[$r]['matches'] ?? []) as $cIdx => $match) {
-                $score = $scores[self::buildMatchKey("round_{$r}", $cIdx + 1, max(1, $courtCount))] ?? null;
+            $roundMatches = array_values($currentRounds[$r]['matches'] ?? []);
+            $roundPlayerIds = [];
+            foreach ($roundMatches as $cIdx => $match) {
+                // Kunci skor mengikuti live console: jumlah match di ronde itu, bukan jumlah court
+                $score = $scores[self::buildMatchKey("round_{$r}", $cIdx + 1, max(1, count($roundMatches)))] ?? null;
                 if (! is_array($score)) {
-                    continue;
+                    // Cache skor live bisa kedaluwarsa (TTL 4 jam) atau terhapus: pakai skor final yang tercatat di DB
+                    $databaseScores ??= self::finalMatchScoresFromDatabase($session);
+                    $score = $databaseScores[($r - 1) * self::matchSlotsPerRound($session) + $cIdx + 1] ?? null;
                 }
                 $gamesA = (int) ($score['games_a'] ?? ($score['score_a'] ?? 0));
                 $gamesB = (int) ($score['games_b'] ?? ($score['score_b'] ?? 0));
                 foreach (['team_a' => [$gamesA, $gamesB], 'team_b' => [$gamesB, $gamesA]] as $side => [$for, $against]) {
-                    foreach ($match[$side] ?? [] as $player) {
+                    // Ronde dari TeamAmericanoService menyimpan tim sebagai objek {players: [...]}
+                    foreach ($match[$side]['players'] ?? ($match[$side] ?? []) as $player) {
                         $playerId = (int) (is_array($player) ? ($player['id'] ?? 0) : 0);
-                        $points[$playerId] = ($points[$playerId] ?? 0) + $for;
-                        $wins[$playerId] = ($wins[$playerId] ?? 0) + ($for > $against ? 1 : 0);
+                        $roundPlayerIds[$playerId] = true;
+                        if ($score !== null) {
+                            $points[$playerId] = ($points[$playerId] ?? 0) + $for;
+                            $wins[$playerId] = ($wins[$playerId] ?? 0) + ($for > $against ? 1 : 0);
+                        }
                     }
                 }
+            }
+            foreach ($activeIds as $playerId) {
+                $playCounts[$playerId] = ($playCounts[$playerId] ?? 0) + (isset($roundPlayerIds[$playerId]) ? 1 : 0);
+                $restedLastRound[$playerId] = ! isset($roundPlayerIds[$playerId]);
             }
         }
 
@@ -242,9 +262,14 @@ class ScoringService
         $rounds = [];
         for ($r = $freezeUpToRound + 1; $r <= $totalRounds; $r++) {
             shuffle($units);
+            // Pilih yang main secara adil dulu (yang baru istirahat ikut main, lalu yang paling jarang main), bukan dari klasemen
+            $restRank = fn (array $unit) => [($restedLastRound[$unit[0]['id']] ?? false) ? 0 : 1, $playCounts[$unit[0]['id']] ?? 0];
+            usort($units, fn (array $a, array $b) => $restRank($a) <=> $restRank($b));
+            $playingUnits = array_slice($units, 0, $playingUnitCount);
+            $restingUnits = array_slice($units, $playingUnitCount);
             if (! $isRandomDraw) {
                 // Urutan stabil setelah diacak: peringkat seri tetap teracak
-                usort($units, function (array $a, array $b) use ($points, $wins, $rankByWins) {
+                usort($playingUnits, function (array $a, array $b) use ($points, $wins, $rankByWins) {
                     $sum = fn (array $unit, array $table) => array_sum(array_map(fn ($p) => $table[$p['id']] ?? 0, $unit));
                     $primaryA = $rankByWins ? $sum($a, $wins) : $sum($a, $points);
                     $primaryB = $rankByWins ? $sum($b, $wins) : $sum($b, $points);
@@ -257,8 +282,8 @@ class ScoringService
             }
 
             $matches = [];
-            for ($c = 0; $c < $playableCourts; $c++) {
-                $group = array_slice($units, $c * $unitsPerCourt, $unitsPerCourt);
+            for ($c = 0; $c < $matchesPerRound; $c++) {
+                $group = array_slice($playingUnits, $c * $unitsPerCourt, $unitsPerCourt);
                 if ($isTeamFormat) {
                     [$teamA, $teamB] = [$group[0], $group[1]];
                 } else {
@@ -267,7 +292,7 @@ class ScoringService
                 }
                 $matches[] = [
                     'court' => $c + 1,
-                    'court_name' => 'Court '.($c + 1),
+                    'court_name' => 'Court '.(($c % max(1, $courtCount)) + 1),
                     'team_a' => $teamA,
                     'team_b' => $teamB,
                     'team_a_names' => array_column($teamA, 'name'),
@@ -279,9 +304,16 @@ class ScoringService
             }
 
             $restingNames = [];
-            foreach (array_slice($units, $playableCourts * $unitsPerCourt) as $unit) {
+            $restedLastRound = [];
+            foreach ($restingUnits as $unit) {
                 foreach ($unit as $p) {
                     $restingNames[] = $p['name'];
+                    $restedLastRound[$p['id']] = true;
+                }
+            }
+            foreach ($playingUnits as $unit) {
+                foreach ($unit as $p) {
+                    $playCounts[$p['id']] = ($playCounts[$p['id']] ?? 0) + 1;
                 }
             }
 
@@ -298,6 +330,33 @@ class ScoringService
         }
 
         return $rounds;
+    }
+
+    /**
+     * Skor final terakhir per nomor_match dari tb_score.
+     *
+     * @return array<int, array{games_a: int, games_b: int}>
+     */
+    private static function finalMatchScoresFromDatabase(SessionModel $session): array
+    {
+        $drawing = self::getAuthoritativeDrawing($session);
+        if (! $drawing) {
+            return [];
+        }
+
+        $nomorByMatchId = GameMatch::where('drawing_id', $drawing->drawing_id)->pluck('nomor_match', 'match_id');
+        $scores = [];
+        $rows = DB::table('tb_score')
+            ->whereIn('match_id', $nomorByMatchId->keys())
+            ->whereIn('status_score', ['Final', 'Stopped'])
+            ->orderBy('version')
+            ->orderBy('score_id')
+            ->get(['match_id', 'game_score_a', 'game_score_b']);
+        foreach ($rows as $row) {
+            $scores[(int) $nomorByMatchId[$row->match_id]] = ['games_a' => (int) $row->game_score_a, 'games_b' => (int) $row->game_score_b];
+        }
+
+        return $scores;
     }
 
     /**
@@ -550,8 +609,8 @@ class ScoringService
         if ($type === 'standard') {
             $target = (int) ($scoringSystem['target_games'] ?? 6);
             if (empty($scoringSystem['tiebreak'])) {
-                // Tanpa tie-break: set selesai begitu salah satu sisi mencapai target game (6-5 sudah selesai)
-                return $high >= $target;
+                // Tanpa tie-break = advantage set (ITF Rule 5): menang selisih dua game tanpa batas (6-5 belum selesai)
+                return $high >= $target && $diff >= 2;
             }
 
             // Dengan tie-break: menang selisih dua game, atau G+1 - G hasil tie-break
@@ -1027,6 +1086,7 @@ class ScoringService
 
         // Init stats
         $stats = [];
+        $statKeyByName = [];
         if ($isPerTeam) {
             foreach ($drawing as $rKey => $round) {
                 if ($rKey === 'teams') {
@@ -1079,9 +1139,13 @@ class ScoringService
             foreach ($players as $p) {
                 $name = $p['name'];
                 $cleanName = self::cleanPlayerName($name);
-                $stats[$cleanName] = [
+                $playerId = $p['id'] ?? ($p['player_id'] ?? null);
+                // Key per player ID: peserta dengan nama sama tetap jadi baris terpisah
+                $statKey = $playerId !== null ? "id_{$playerId}" : $cleanName;
+                $statKeyByName[$cleanName] ??= $statKey;
+                $stats[$statKey] = [
                     'name' => $name,
-                    'player_id' => $p['id'] ?? ($p['player_id'] ?? null),
+                    'player_id' => $playerId,
                     'user_id' => $p['user_id'] ?? null,
                     'avatar' => $p['avatar'] ?? null,
                     'level' => $p['level'] ?? '-',
@@ -1104,6 +1168,17 @@ class ScoringService
         if (empty($drawing)) {
             return array_values($stats);
         }
+
+        // Pemain match dicocokkan lewat ID; nama hanya dipakai bila data match tidak membawa ID
+        $statKeyFor = static function ($playerItem) use ($stats, $statKeyByName): ?string {
+            $playerId = is_array($playerItem) ? ($playerItem['id'] ?? $playerItem['player_id'] ?? null) : (is_object($playerItem) ? ($playerItem->id ?? $playerItem->player_id ?? null) : null);
+            if ($playerId !== null && isset($stats["id_{$playerId}"])) {
+                return "id_{$playerId}";
+            }
+            $playerName = is_array($playerItem) ? ($playerItem['name'] ?? $playerItem['nama'] ?? '') : (is_object($playerItem) ? ($playerItem->name ?? $playerItem->nama ?? '') : (string) $playerItem);
+
+            return $statKeyByName[self::cleanPlayerName($playerName)] ?? null;
+        };
 
         // Iterasi tiap round menggunakan $effectiveScores yang sudah sinkron
         $isFinishedSession = ($sessionScores['_meta']['status'] ?? '') === 'finished'
@@ -1278,47 +1353,46 @@ class ScoringService
                         }
                     }
                 } else {
-                    foreach ($teamA as $playerItem) {
-                        $playerName = is_array($playerItem) ? ($playerItem['name'] ?? $playerItem['nama'] ?? '') : (is_object($playerItem) ? ($playerItem->name ?? $playerItem->nama ?? '') : (string) $playerItem);
-                        $cleanName = self::cleanPlayerName($playerName);
-                        if (! isset($stats[$cleanName])) {
+                    // team_a/team_b membawa ID pemain; *_names hanya nama
+                    foreach (! empty($m['team_a']) && is_array($m['team_a']) ? $m['team_a'] : $teamA as $playerItem) {
+                        $statKey = $statKeyFor($playerItem);
+                        if ($statKey === null) {
                             continue;
                         }
 
-                        $stats[$cleanName]['matches']++;
-                        $stats[$cleanName]['sets_won'] += $setsA;
-                        $stats[$cleanName]['sets_lost'] += $setsB;
-                        $stats[$cleanName]['games_won'] += $gamesA;
-                        $stats[$cleanName]['games_lost'] += $gamesB;
-                        $stats[$cleanName]['points_for'] += $ptsForA;
-                        $stats[$cleanName]['points_against'] += $ptsForB;
+                        $stats[$statKey]['matches']++;
+                        $stats[$statKey]['sets_won'] += $setsA;
+                        $stats[$statKey]['sets_lost'] += $setsB;
+                        $stats[$statKey]['games_won'] += $gamesA;
+                        $stats[$statKey]['games_lost'] += $gamesB;
+                        $stats[$statKey]['points_for'] += $ptsForA;
+                        $stats[$statKey]['points_against'] += $ptsForB;
 
                         if ($winnerSide === 'A') {
-                            $stats[$cleanName]['wins']++;
+                            $stats[$statKey]['wins']++;
                         } elseif ($winnerSide === 'B') {
-                            $stats[$cleanName]['losses']++;
+                            $stats[$statKey]['losses']++;
                         }
                     }
 
-                    foreach ($teamB as $playerItem) {
-                        $playerName = is_array($playerItem) ? ($playerItem['name'] ?? $playerItem['nama'] ?? '') : (is_object($playerItem) ? ($playerItem->name ?? $playerItem->nama ?? '') : (string) $playerItem);
-                        $cleanName = self::cleanPlayerName($playerName);
-                        if (! isset($stats[$cleanName])) {
+                    foreach (! empty($m['team_b']) && is_array($m['team_b']) ? $m['team_b'] : $teamB as $playerItem) {
+                        $statKey = $statKeyFor($playerItem);
+                        if ($statKey === null) {
                             continue;
                         }
 
-                        $stats[$cleanName]['matches']++;
-                        $stats[$cleanName]['sets_won'] += $setsB;
-                        $stats[$cleanName]['sets_lost'] += $setsA;
-                        $stats[$cleanName]['games_won'] += $gamesB;
-                        $stats[$cleanName]['games_lost'] += $gamesA;
-                        $stats[$cleanName]['points_for'] += $ptsForB;
-                        $stats[$cleanName]['points_against'] += $ptsForA;
+                        $stats[$statKey]['matches']++;
+                        $stats[$statKey]['sets_won'] += $setsB;
+                        $stats[$statKey]['sets_lost'] += $setsA;
+                        $stats[$statKey]['games_won'] += $gamesB;
+                        $stats[$statKey]['games_lost'] += $gamesA;
+                        $stats[$statKey]['points_for'] += $ptsForB;
+                        $stats[$statKey]['points_against'] += $ptsForA;
 
                         if ($winnerSide === 'B') {
-                            $stats[$cleanName]['wins']++;
+                            $stats[$statKey]['wins']++;
                         } elseif ($winnerSide === 'A') {
-                            $stats[$cleanName]['losses']++;
+                            $stats[$statKey]['losses']++;
                         }
                     }
                 }
@@ -1607,6 +1681,24 @@ class ScoringService
     }
 
     /**
+     * Jumlah slot tb_match.nomor_match per ronde: nomor = (ronde - 1) * slot + indeks match + 1.
+     * Format Team memainkan semua pasangan tim tiap ronde, sehingga satu ronde bisa berisi
+     * lebih banyak match daripada court (4 tim di 1 court = 2 match).
+     */
+    public static function matchSlotsPerRound(SessionModel $session): int
+    {
+        $courtCount = max(1, $session->courts->count());
+        $teamPairs = intdiv($session->players->count(), 4);
+        if ($teamPairs <= $courtCount) {
+            return $courtCount;
+        }
+
+        return str_contains(strtolower($session->match_format ?? self::resolveSessionFormatName($session)), 'team')
+            ? $teamPairs
+            : $courtCount;
+    }
+
+    /**
      * Pastikan record tb_match dan tb_match_participant ada untuk round dan court tertentu.
      * Menggunakan record yang sudah ada (REUSE) untuk mencegah duplikasi tb_match.
      * Satu match pada satu round + court hanya memiliki satu match_id unik.
@@ -1642,8 +1734,8 @@ class ScoringService
             $courtId = $court?->court_id;
 
             // Nomor match deterministik dan unik per round + court:
-            // Round 1 Court 1 => 1, Round 1 Court 2 => 2, Round 2 Court 1 => 3, dst.
-            $nomorMatch = ($rNum - 1) * $courtCount + ($courtIndex + 1);
+            // Round 1 Court 1 => 1, Round 1 Court 2 => 2, Round 2 Court 1 => 3, dst. (lebar ronde = matchSlotsPerRound)
+            $nomorMatch = ($rNum - 1) * self::matchSlotsPerRound($session) + ($courtIndex + 1);
 
             $match = GameMatch::where('drawing_id', $drawing->drawing_id)
                 ->where('nomor_match', $nomorMatch)
@@ -1729,6 +1821,10 @@ class ScoringService
                         if (isset($team['players']) && is_array($team['players'])) {
                             return $team['players'];
                         }
+                        // Daftar pemain membawa ID: peserta bernama sama tetap ter-resolve ke pemain yang benar
+                        if (is_array($team) && $team !== [] && array_is_list($team)) {
+                            return $team;
+                        }
                         if (isset($match["team_{$side}_names"]) && is_array($match["team_{$side}_names"])) {
                             return $match["team_{$side}_names"];
                         }
@@ -1807,7 +1903,7 @@ class ScoringService
      *     total_rounds: int
      * }
      */
-    public static function resolveRoundsProgress(int $gameId, array $rounds, array $savedScores = [], int $courtCount = 1): array
+    public static function resolveRoundsProgress(int $gameId, array $rounds, array $savedScores = [], int $matchSlotsPerRound = 1): array
     {
         $roundAccess = [];
         $roundStatus = [];
@@ -1857,7 +1953,7 @@ class ScoringService
                     $score = $savedScores["round_{$rNum}_court_1"];
                 }
 
-                $nomorMatch = ($rNum - 1) * $courtCount + ($mIdx + 1);
+                $nomorMatch = ($rNum - 1) * $matchSlotsPerRound + ($mIdx + 1);
                 $dbMatch = $dbMatches->get($nomorMatch);
 
                 $isMatchDone = false;
@@ -1888,7 +1984,7 @@ class ScoringService
                 for ($mIdx = 0; $mIdx < $matchCount; $mIdx++) {
                     $matchKey = $matchCount > 1 ? "round_{$rNum}_court_".($mIdx + 1) : "round_{$rNum}";
                     $score = $savedScores[$matchKey] ?? ($savedScores["round_{$rNum}_court_1"] ?? null);
-                    $nomorMatch = ($rNum - 1) * $courtCount + ($mIdx + 1);
+                    $nomorMatch = ($rNum - 1) * $matchSlotsPerRound + ($mIdx + 1);
                     $dbMatch = $dbMatches->get($nomorMatch);
                     if (($score && self::isMatchTerminal($score['status'] ?? '')) ||
                         ($dbMatch && self::isMatchTerminal($dbMatch->status_match ?? ''))) {
@@ -2219,7 +2315,7 @@ class ScoringService
             $sessionId = $drawing?->session_id;
             if ($sessionId) {
                 $session = SessionModel::with('courts')->find($sessionId);
-                $courtCount = $session ? max(1, $session->courts->count()) : 1;
+                $courtCount = $session ? self::matchSlotsPerRound($session) : 1;
                 $nomorMatch = (int) $match->nomor_match;
                 $rNum = intdiv(max(0, $nomorMatch - 1), $courtCount) + 1;
                 $courtIdx = ($nomorMatch - 1) % $courtCount;
@@ -2609,9 +2705,10 @@ class ScoringService
                 if ($dbMatches->isNotEmpty()) {
                     $sessionCourts = $session->courts;
                     $sCourtCount = max(1, $sessionCourts->count());
+                    $sSlots = self::matchSlotsPerRound($session);
                     $groupedRounds = [];
                     foreach ($dbMatches as $dm) {
-                        $rNum = intdiv(max(0, (int) $dm->nomor_match - 1), $sCourtCount) + 1;
+                        $rNum = intdiv(max(0, (int) $dm->nomor_match - 1), $sSlots) + 1;
                         if (! isset($groupedRounds[$rNum])) {
                             $snapshot = self::extractRoundSnapshot($dm);
                             $groupedRounds[$rNum] = [
@@ -2641,13 +2738,13 @@ class ScoringService
                                 'player_id' => (int) $part->player_id,
                                 'name' => $part->player->nama ?? ($part->player->name ?? "Player {$part->player_id}"),
                             ];
-                            if ($part->team === 'Tim A' || $part->team === 'team_a' || $part->team === 'A') {
+                            if (strtoupper((string) $part->side) === 'A') {
                                 $teamA[] = $pInfo;
                             } else {
                                 $teamB[] = $pInfo;
                             }
                         }
-                        $courtNum = ($dm->nomor_match - 1) % $sCourtCount + 1;
+                        $courtNum = ($dm->nomor_match - 1) % $sSlots + 1;
                         $groupedRounds[$rNum]['matches'][] = [
                             'court' => $courtNum,
                             'court_id' => $dm->court_id,
@@ -2704,11 +2801,10 @@ class ScoringService
             // Cari ronde terakhir yang terkunci (memiliki match Completed/Stopped, atau skor/event)
             $lastLockedRoundNumber = 0;
             if ($authoritativeDrawing && SchemaCache::hasTable('tb_match')) {
-                $sessionCourts = $session->courts;
-                $sessionCourtCount = max(1, $sessionCourts->count());
+                $matchSlots = self::matchSlotsPerRound($session);
                 $allMatches = GameMatch::where('drawing_id', $authoritativeDrawing->drawing_id)->get();
                 foreach ($allMatches as $m) {
-                    $mRound = intdiv(max(0, (int) $m->nomor_match - 1), $sessionCourtCount) + 1;
+                    $mRound = intdiv(max(0, (int) $m->nomor_match - 1), $matchSlots) + 1;
                     if (self::isMatchProtectedFromAdjustment($m, $mRound, $currentRoundNumber)) {
                         $lastLockedRoundNumber = max($lastLockedRoundNumber, $mRound);
                     }
@@ -2842,6 +2938,7 @@ class ScoringService
 
                     $americanoService = new AmericanoService;
                     $previousOpponentHistory = [];
+                    $previousPartnerHistory = [];
                     $rotationHistory = [];
                     foreach ($allPlayers as $player) {
                         $rotationHistory[(int) $player->player_id] = [
@@ -2874,32 +2971,42 @@ class ScoringService
 
                         $roundPlayingPlayerIds = [];
                         foreach ($historyRound['matches'] ?? [] as $historyMatch) {
-                            $teamAPlayers = $historyMatch['team_a'] ?? ($historyMatch['teamA'] ?? []);
-                            $teamBPlayers = $historyMatch['team_b'] ?? ($historyMatch['teamB'] ?? []);
-                            $teamANames = $historyMatch['team_a_names'] ?? ($historyMatch['teamA_names'] ?? []);
-                            $teamBNames = $historyMatch['team_b_names'] ?? ($historyMatch['teamB_names'] ?? []);
-                            $teamAPlayer = is_array($teamAPlayers) ? ($teamAPlayers[0] ?? null) : $teamAPlayers;
-                            $teamBPlayer = is_array($teamBPlayers) ? ($teamBPlayers[0] ?? null) : $teamBPlayers;
-                            $teamAName = is_array($teamANames) ? (string) ($teamANames[0] ?? '') : (string) $teamANames;
-                            $teamBName = is_array($teamBNames) ? (string) ($teamBNames[0] ?? '') : (string) $teamBNames;
-                            $teamAPlayerId = $resolvePlayerId($teamAPlayer, $teamAName);
-                            $teamBPlayerId = $resolvePlayerId($teamBPlayer, $teamBName);
-
-                            if ($teamAPlayerId !== null) {
-                                $roundPlayingPlayerIds[$teamAPlayerId] = true;
+                            // Semua anggota tim (Double = 2 per sisi) masuk riwayat partner, lawan, dan rotasi
+                            $sideIds = [];
+                            foreach (['team_a' => 'teamA', 'team_b' => 'teamB'] as $sideKey => $legacyKey) {
+                                $members = $historyMatch[$sideKey] ?? ($historyMatch[$legacyKey] ?? []);
+                                $names = $historyMatch["{$sideKey}_names"] ?? ($historyMatch["{$legacyKey}_names"] ?? []);
+                                $members = is_array($members) ? array_values($members) : [$members];
+                                $names = is_array($names) ? array_values($names) : [$names];
+                                $ids = [];
+                                for ($i = 0, $memberCount = max(count($members), count($names)); $i < $memberCount; $i++) {
+                                    $playerId = $resolvePlayerId($members[$i] ?? null, (string) ($names[$i] ?? ''));
+                                    if ($playerId !== null) {
+                                        $ids[$playerId] = $playerId;
+                                        $roundPlayingPlayerIds[$playerId] = true;
+                                    }
+                                }
+                                $sideIds[] = array_values($ids);
                             }
-                            if ($teamBPlayerId !== null) {
-                                $roundPlayingPlayerIds[$teamBPlayerId] = true;
-                            }
+                            [$teamAIds, $teamBIds] = $sideIds;
 
-                            if ($teamAPlayerId === null || $teamBPlayerId === null || $teamAPlayerId === $teamBPlayerId) {
-                                continue;
+                            foreach ($sideIds as $ids) {
+                                for ($i = 0; $i < count($ids); $i++) {
+                                    for ($j = $i + 1; $j < count($ids); $j++) {
+                                        $partnerKey = AmericanoService::pairKey($ids[$i], $ids[$j]);
+                                        $previousPartnerHistory[$partnerKey] = ($previousPartnerHistory[$partnerKey] ?? 0) + 1;
+                                    }
+                                }
                             }
-
-                            $firstId = min($teamAPlayerId, $teamBPlayerId);
-                            $secondId = max($teamAPlayerId, $teamBPlayerId);
-                            $pairKey = "{$firstId}-{$secondId}";
-                            $previousOpponentHistory[$pairKey] = ($previousOpponentHistory[$pairKey] ?? 0) + 1;
+                            foreach ($teamAIds as $teamAPlayerId) {
+                                foreach ($teamBIds as $teamBPlayerId) {
+                                    if ($teamAPlayerId === $teamBPlayerId) {
+                                        continue;
+                                    }
+                                    $pairKey = AmericanoService::pairKey($teamAPlayerId, $teamBPlayerId);
+                                    $previousOpponentHistory[$pairKey] = ($previousOpponentHistory[$pairKey] ?? 0) + 1;
+                                }
+                            }
                         }
 
                         foreach ($allPlayers as $player) {
@@ -2920,7 +3027,8 @@ class ScoringService
                         $drawingMode,
                         $previousOpponentHistory,
                         $rotationHistory,
-                        $freezeUpToRound + 1
+                        $freezeUpToRound + 1,
+                        $previousPartnerHistory
                     );
                     $futureList = array_values($generatedFuture);
 
@@ -3001,6 +3109,7 @@ class ScoringService
                     DB::transaction(function () use ($drawing, $session, $updatedRounds, $freezeUpToRound, $newScheduleVersion, $allPausedIds, $allWithdrawnIds, $allPlayers) {
                         $sessionCourts = $session->courts;
                         $sessionCourtCount = max(1, $sessionCourts->count());
+                        $matchSlots = self::matchSlotsPerRound($session);
 
                         foreach ($updatedRounds as $rNum => $rData) {
                             $roundMatches = $rData['matches'] ?? [];
@@ -3030,8 +3139,8 @@ class ScoringService
 
                             if ($rNum <= $freezeUpToRound) {
                                 // Pertahankan ronde lampau secara utuh; jangan ubah snapshot historis jika sudah ada
-                                for ($cIdx = 0; $cIdx < $sessionCourtCount; $cIdx++) {
-                                    $nomorMatch = ($rNum - 1) * $sessionCourtCount + ($cIdx + 1);
+                                for ($cIdx = 0; $cIdx < $matchSlots; $cIdx++) {
+                                    $nomorMatch = ($rNum - 1) * $matchSlots + ($cIdx + 1);
                                     $existingMatch = GameMatch::where('drawing_id', $drawing->drawing_id)
                                         ->where('nomor_match', $nomorMatch)
                                         ->first();
@@ -3043,8 +3152,8 @@ class ScoringService
                                 continue;
                             }
 
-                            for ($cIdx = 0; $cIdx < $sessionCourtCount; $cIdx++) {
-                                $nomorMatch = ($rNum - 1) * $sessionCourtCount + ($cIdx + 1);
+                            for ($cIdx = 0; $cIdx < $matchSlots; $cIdx++) {
+                                $nomorMatch = ($rNum - 1) * $matchSlots + ($cIdx + 1);
                                 $court = $sessionCourts->get($cIdx) ?? $sessionCourts->first();
                                 $courtId = $court?->court_id;
 
@@ -3177,6 +3286,7 @@ class ScoringService
 
             $sessionCourts = $session->courts;
             $sessionCourtCount = max(1, $sessionCourts->count());
+            $matchSlots = self::matchSlotsPerRound($session);
             $courtsById = $sessionCourts->keyBy('court_id');
             $allPlayers = $session->players;
             $playersById = $allPlayers->keyBy('player_id');
@@ -3195,7 +3305,7 @@ class ScoringService
 
             $rounds = [];
             $maxNomorMatch = $matches->max('nomor_match') ?: 1;
-            $totalRounds = max(1, (int) ceil($maxNomorMatch / $sessionCourtCount));
+            $totalRounds = max(1, (int) ceil($maxNomorMatch / $matchSlots));
 
             $matchesByNomor = $matches->keyBy('nomor_match');
 
@@ -3203,8 +3313,8 @@ class ScoringService
                 $roundMatches = [];
                 $roundPlayerIds = [];
 
-                for ($cIdx = 0; $cIdx < $sessionCourtCount; $cIdx++) {
-                    $nomorMatch = ($r - 1) * $sessionCourtCount + ($cIdx + 1);
+                for ($cIdx = 0; $cIdx < $matchSlots; $cIdx++) {
+                    $nomorMatch = ($r - 1) * $matchSlots + ($cIdx + 1);
                     $m = $matchesByNomor->get($nomorMatch);
                     if (! $m) {
                         continue;
@@ -3259,8 +3369,8 @@ class ScoringService
 
                 // Cek apakah ada snapshot historis di salah satu match ronde ini
                 $roundSnapshot = null;
-                for ($cIdx = 0; $cIdx < $sessionCourtCount; $cIdx++) {
-                    $nomorMatch = ($r - 1) * $sessionCourtCount + ($cIdx + 1);
+                for ($cIdx = 0; $cIdx < $matchSlots; $cIdx++) {
+                    $nomorMatch = ($r - 1) * $matchSlots + ($cIdx + 1);
                     $m = $matchesByNomor->get($nomorMatch);
                     if ($m) {
                         $snap = self::extractRoundSnapshot($m);
