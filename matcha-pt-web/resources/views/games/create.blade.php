@@ -12,7 +12,7 @@
             <div>
                 <span class="text-[10px] font-bold tracking-wider text-[#063B00] uppercase" id="stepBadge">Langkah 1 dari 4</span>
                 <h1 class="text-xl sm:text-2xl font-black text-[#050608] leading-tight" id="stepTitle">
-                    Create new game
+                    Buat Game Manual
                 </h1>
             </div>
         </div>
