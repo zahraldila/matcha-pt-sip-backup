@@ -192,9 +192,23 @@
                         Live Preview Lapangan &bull; <span id="labelCurrentRoundTitle" class="text-[#063B00]">{{ $unitLabel }} 1</span>
                     </h3>
                 </div>
-                <span class="text-xs font-semibold text-slate-500 bg-white px-2.5 py-1 rounded-full border border-slate-200 shadow-2xs" id="labelTotalMatches">
-                    {{ count($activeRound['matches'] ?? []) ?: 1 }} Lapangan Berjalan
-                </span>
+                @php
+                    $lineupCandidateCount = collect($game['participants'] ?? [])
+                        ->reject(fn ($member) => in_array((int) ($member['id'] ?? 0), array_merge($pausedPlayerIds ?? [], $withdrawnPlayerIds ?? []), true))
+                        ->count();
+                    $canArrangeLineup = ($isHost ?? false) && ! $isTeamFormat && (! ($isLocked ?? false) || ($canRedrawRound ?? false)) && $lineupCandidateCount >= 2;
+                    $lineupRoundNum = (int) ($roundsProgress['active_round_num'] ?? $activeRoundNum);
+                @endphp
+                <div class="flex items-center gap-2">
+                    @if($canArrangeLineup)
+                        <button type="button" id="lineupEditorBtn" onclick="openLineupEditor()" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#063B00] hover:bg-[#042a00] text-white font-bold text-xs shadow-xs transition-all cursor-pointer hover:scale-[1.02]">
+                            <i class="fa-solid fa-pen-to-square text-[10px]"></i> Susun Manual
+                        </button>
+                    @endif
+                    <span class="text-xs font-semibold text-slate-500 bg-white px-2.5 py-1 rounded-full border border-slate-200 shadow-2xs" id="labelTotalMatches">
+                        {{ count($activeRound['matches'] ?? []) ?: 1 }} Lapangan Berjalan
+                    </span>
+                </div>
             </div>
 
             <!-- 2D Court Visualizer Container (Simultaneous Multi-Court Preview) -->
@@ -359,6 +373,38 @@
                     </div>
                 @endforeach
             </div>
+
+            @if($canArrangeLineup)
+                <!-- Susun Lineup Manual: slot lapangan mulai kosong, host mengisi lewat tombol + -->
+                <style>
+                    /* Polling merender ulang lapangan (className di-reset), jadi mode edit dikendalikan class di body */
+                    body:not(.lineup-editing) #lineupEditor,
+                    body.lineup-editing #courtsMultiContainer,
+                    body.lineup-editing #benchContainer,
+                    body.lineup-editing #lineupEditorBtn { display: none !important; }
+                </style>
+                <div id="lineupEditor" class="space-y-4">
+                    <div class="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs flex items-start gap-2.5 shadow-2xs">
+                        <i class="fa-solid fa-hand-pointer text-[#063B00] mt-0.5"></i>
+                        <p class="leading-relaxed">Tap <strong>+</strong> untuk memilih pemain di tiap posisi. Tap pemain yang sudah dipilih untuk menggantinya. Pemain yang tidak dipilih otomatis istirahat di bangku.</p>
+                    </div>
+                    <div id="lineupEditorCourts" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+                    <div class="glass-card rounded-2xl p-4 border border-white/90 shadow-sm space-y-2.5">
+                        <h4 class="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                            <i class="fa-solid fa-chair text-amber-700"></i> Akan Istirahat
+                        </h4>
+                        <div id="lineupEditorBench" class="flex flex-wrap gap-2"></div>
+                    </div>
+                    <form method="POST" action="{{ route('games.round-lineup', $game['id']) }}" id="lineupEditorForm" onsubmit="return submitLineupEditor(this)" class="sticky bottom-3 z-30 glass-card rounded-2xl p-3 flex items-center gap-2 border border-white/90 shadow-lg">
+                        @csrf
+                        <span id="lineupEditorProgress" class="mr-auto text-xs font-bold text-slate-600"></span>
+                        <button type="button" onclick="closeLineupEditor()" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-colors cursor-pointer">Batal</button>
+                        <button type="submit" id="lineupEditorSave" disabled class="px-5 py-2 rounded-xl bg-[#063B00] hover:bg-[#042a00] text-white font-extrabold text-xs shadow-md transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                            <i class="fa-solid fa-check text-[10px]"></i> Simpan Lineup
+                        </button>
+                    </form>
+                </div>
+            @endif
 
             <!-- Bangku Istirahat (Bench) - Tepat di Bawah Preview Lapangan 2D -->
             <div id="benchContainer" class="glass-card rounded-2xl p-4 sm:p-5 border border-white/90 shadow-sm space-y-3">
@@ -759,28 +805,6 @@
                     </div>
                 @endif
 
-                @php
-                    $canSwapRoundPlayers = ($isHost ?? false) && ! $isTeamFormat && (! ($isLocked ?? false) || ($canRedrawRound ?? false));
-                    $swapCandidates = array_filter($pairParticipants, fn ($member) => ! in_array((int) ($member['id'] ?? 0), array_merge($pausedPlayerIds ?? [], $withdrawnPlayerIds ?? []), true));
-                @endphp
-                @if($canSwapRoundPlayers && count($swapCandidates) >= 2)
-                    <!-- Tukar Posisi Pemain: Host menyusun sendiri pasangan & lawan ronde yang belum dimulai -->
-                    <div class="p-3.5 rounded-2xl bg-white/80 border border-slate-200/80 space-y-2 shadow-2xs">
-                        <span class="text-xs font-semibold text-slate-700">Tukar Posisi Pemain</span>
-                        <p class="text-[10px] text-slate-500 leading-relaxed">Klik dua pemain untuk menukar posisinya di ronde yang belum dimulai. Pemain di bangku cadangan bisa ditukar dengan pemain di lapangan.</p>
-                        <form method="POST" action="{{ route('games.round-swap', $game['id']) }}" class="grid grid-cols-2 gap-1.5 text-xs">
-                            @csrf
-                            <input type="hidden" name="player_a">
-                            <input type="hidden" name="player_b">
-                            @foreach($swapCandidates as $member)
-                                <button type="button" data-player-id="{{ (int) $member['id'] }}" onclick="pickTeamPairSwap(this)" class="pair-swap-chip min-w-0 truncate px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 text-left font-semibold transition-all cursor-pointer hover:border-[#063B00]">
-                                    {{ $member['name'] ?? 'Pemain' }}
-                                </button>
-                            @endforeach
-                        </form>
-                    </div>
-                @endif
-
                 <!-- Banner Edukatif: Belum Ada Pemain Bertanding -->
                 <div id="noPlayableMatchesBanner" class="hidden mb-3 p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs shadow-2xs transition-all">
                     <div class="flex items-start gap-2.5">
@@ -834,6 +858,27 @@
         </div>
     </div>
 </div>
+
+@if($canArrangeLineup)
+<!-- MODAL PILIH PEMAIN (SUSUN LINEUP MANUAL) -->
+<div id="lineupPickerModal" class="fixed inset-0 items-end sm:items-center justify-center sm:p-4 bg-slate-900/60 backdrop-blur-xs" style="display: none; z-index: 99999;" onclick="if(event.target === this) closeLineupPicker();">
+    <div class="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-3 border border-slate-100 max-h-[80vh] flex flex-col" onclick="event.stopPropagation();">
+        <div class="flex items-start justify-between gap-3">
+            <div>
+                <h3 class="text-sm font-black text-slate-900">Pilih Pemain</h3>
+                <p id="lineupPickerSlotLabel" class="text-xs text-slate-500"></p>
+            </div>
+            <button type="button" onclick="closeLineupPicker()" aria-label="Tutup" class="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center cursor-pointer">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+        <div id="lineupPickerList" class="grid grid-cols-2 gap-2 overflow-y-auto"></div>
+        <button type="button" id="lineupPickerClear" onclick="pickLineupPlayer(null)" class="hidden w-full py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 font-bold text-xs cursor-pointer">
+            <i class="fa-solid fa-user-minus text-[10px]"></i> Kosongkan Posisi Ini
+        </button>
+    </div>
+</div>
+@endif
 
 <!-- MODAL REAKTIVASI PEMAIN (SIAP MAIN) -->
 <div id="reactivateConfirmModal" class="fixed inset-0 items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-150" style="display: none; z-index: 99999;" onclick="if(event.target === this) closeReactivateModal();">
@@ -1627,6 +1672,8 @@
     }
 
     function switchRound(roundNum, notify = true) {
+        // Polling memanggil switchRound untuk ronde yang sama; editor hanya ditutup saat pindah ronde
+        if (document.body.classList.contains('lineup-editing') && Number(roundNum) !== lineupRoundNum) closeLineupEditor();
         currentRoundKey = roundNum;
         const isAccessible = roundAccessData[roundNum] !== false;
         const activeUnlocked = getActiveUnlockedRound();
@@ -2299,7 +2346,7 @@
 
     let pendingPlayerManage = { playerId: null, playerName: '', action: 'pause' };
 
-    // Atur Pasangan Tim / Tukar Posisi Pemain: klik pertama menandai pemain, klik kedua mengirim penukaran
+    // Atur Pasangan Tim: klik pertama menandai pemain, klik kedua mengirim penukaran
     function pickTeamPairSwap(chip) {
         const form = chip.closest('form');
         const selected = form.querySelector('.pair-swap-chip.ring-2');
@@ -2311,6 +2358,144 @@
         form.querySelector('[name="player_a"]').value = selected.dataset.playerId;
         form.querySelector('[name="player_b"]').value = chip.dataset.playerId;
         form.submit();
+    }
+
+    // ── Susun Lineup Manual ──────────────────────────────────────────────────
+    // Slot lapangan mulai kosong; urutan slot per court tim A lalu tim B, sama dengan yang dibaca server.
+    const lineupRoundNum = @json(($canArrangeLineup ?? false) ? $lineupRoundNum : null);
+    let lineupSlots = [];
+    let lineupPickerSlot = null;
+    const escapeLineupText = text => String(text ?? '').replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
+    const lineupSideLabel = side => `Tim ${side.toUpperCase()}`;
+
+    function lineupActivePlayers() {
+        const excluded = new Set([...pausedPlayerIds, ...withdrawnPlayerIds].map(Number));
+        return allParticipants.filter(player => Number(player.id) > 0 && !excluded.has(Number(player.id)));
+    }
+
+    function lineupPlayer(playerId) {
+        return allParticipants.find(player => Number(player.id) === playerId);
+    }
+
+    function openLineupEditor() {
+        if (lineupRoundNum === null) return;
+        if (Number(currentRoundKey) !== lineupRoundNum) switchRound(lineupRoundNum, false);
+        lineupSlots = [];
+        (roundsData[lineupRoundNum]?.matches || []).forEach((match, courtIdx) => {
+            const courtName = match.court_name || `Court ${match.court || courtIdx + 1}`;
+            ['a', 'b'].forEach(side => {
+                const size = Array.isArray(match[`team_${side}`]) ? match[`team_${side}`].length : 0;
+                for (let i = 0; i < size; i++) lineupSlots.push({ courtIdx, courtName, side, playerId: null });
+            });
+        });
+        if (lineupSlots.length === 0) {
+            alert('Jadwal ronde ini belum memiliki lapangan aktif. Muat ulang halaman.');
+            return;
+        }
+        document.body.classList.add('lineup-editing');
+        renderLineupEditor();
+    }
+
+    function closeLineupEditor() {
+        document.body.classList.remove('lineup-editing');
+        closeLineupPicker();
+    }
+
+    function lineupSlotHtml(slot, slotIdx) {
+        const player = slot.playerId ? lineupPlayer(slot.playerId) : null;
+        if (!player) {
+            return `<button type="button" onclick="openLineupPicker(${slotIdx})" class="group flex flex-col items-center gap-1 cursor-pointer">
+                <span class="w-11 h-11 sm:w-12 sm:h-12 rounded-full border-2 border-dashed border-white/70 bg-white/10 text-white flex items-center justify-center text-base transition-all group-hover:bg-white/25 group-hover:scale-105"><i class="fa-solid fa-plus"></i></span>
+                <span class="text-[10px] font-bold text-white/70">Pilih pemain</span>
+            </button>`;
+        }
+        const female = isFemalePlayer(player);
+        return `<button type="button" onclick="openLineupPicker(${slotIdx})" class="group flex flex-col items-center gap-1 cursor-pointer">
+            <span class="w-11 h-11 sm:w-12 sm:h-12 rounded-full ${female ? 'bg-gradient-to-br from-rose-400 to-pink-600' : 'bg-gradient-to-br from-sky-400 to-blue-600'} text-white border-2 border-white shadow-lg flex items-center justify-center text-sm ring-2 ring-black/20 transition-transform group-hover:scale-105"><i class="fa-solid ${female ? 'fa-person-dress' : 'fa-person'}"></i></span>
+            <span class="text-[11px] font-bold text-white bg-black/50 px-2.5 py-0.5 rounded-full border border-white/20 max-w-[110px] truncate">${escapeLineupText(player.name)}</span>
+        </button>`;
+    }
+
+    function renderLineupEditor() {
+        const courtIdxs = [...new Set(lineupSlots.map(slot => slot.courtIdx))];
+        const sideHtml = (courtIdx, side) => lineupSlots
+            .map((slot, slotIdx) => (slot.courtIdx === courtIdx && slot.side === side) ? lineupSlotHtml(slot, slotIdx) : '')
+            .join('');
+        const courtsEl = document.getElementById('lineupEditorCourts');
+        courtsEl.className = courtIdxs.length > 1 ? 'grid grid-cols-1 md:grid-cols-2 gap-4' : 'w-full max-w-2xl mx-auto';
+        courtsEl.innerHTML = courtIdxs.map(courtIdx => `
+            <div class="rounded-3xl glass-card p-4 shadow-sm border border-white/80 space-y-3">
+                <h4 class="text-xs font-bold uppercase tracking-wider text-slate-800">${escapeLineupText(lineupSlots.find(slot => slot.courtIdx === courtIdx).courtName)}</h4>
+                <div class="relative w-full min-h-[230px] bg-gradient-to-b from-[#123e22] via-[#10371e] to-[#0c2b17] rounded-3xl border-2 border-white/90 p-4 flex overflow-hidden shadow-lg">
+                    <div class="absolute inset-3 border-2 border-white/85 rounded-xl pointer-events-none"></div>
+                    <div class="absolute inset-y-0 left-1/2 w-1 -translate-x-1/2 bg-white pointer-events-none"></div>
+                    ${['a', 'b'].map(side => `
+                        <div class="relative z-10 w-1/2 ${side === 'a' ? 'pr-3' : 'pl-3'} flex flex-col items-center justify-around gap-3">
+                            <span class="text-[9px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-black/40 text-[#A8E63A] border border-[#A8E63A]/40">${lineupSideLabel(side)}</span>
+                            ${sideHtml(courtIdx, side)}
+                        </div>`).join('')}
+                </div>
+            </div>`).join('');
+
+        const placedIds = new Set(lineupSlots.map(slot => slot.playerId).filter(Boolean));
+        const benchPlayers = lineupActivePlayers().filter(player => !placedIds.has(Number(player.id)));
+        document.getElementById('lineupEditorBench').innerHTML = benchPlayers.length
+            ? benchPlayers.map(player => `<span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-800 shadow-2xs"><i class="fa-solid fa-mug-hot text-[10px] text-amber-700"></i>${escapeLineupText(player.name)}</span>`).join('')
+            : '<p class="text-xs text-slate-400">Semua pemain aktif sudah mendapat posisi.</p>';
+
+        const filled = placedIds.size;
+        document.getElementById('lineupEditorProgress').textContent = `${filled}/${lineupSlots.length} posisi terisi`;
+        document.getElementById('lineupEditorSave').disabled = filled !== lineupSlots.length;
+    }
+
+    function openLineupPicker(slotIdx) {
+        lineupPickerSlot = slotIdx;
+        const slot = lineupSlots[slotIdx];
+        document.getElementById('lineupPickerSlotLabel').textContent = `${slot.courtName} · ${lineupSideLabel(slot.side)}`;
+        const positionOf = playerId => lineupSlots.findIndex(other => other.playerId === playerId);
+        // Pemain yang belum dapat posisi tampil lebih dulu
+        const players = lineupActivePlayers().sort((first, second) => (positionOf(Number(first.id)) >= 0) - (positionOf(Number(second.id)) >= 0));
+        document.getElementById('lineupPickerList').innerHTML = players.map(player => {
+            const playerId = Number(player.id);
+            const position = positionOf(playerId);
+            const isHere = position === slotIdx;
+            const note = position < 0 ? 'Belum dipilih' : (isHere ? 'Posisi ini' : `Pindah dari ${lineupSlots[position].courtName} · ${lineupSideLabel(lineupSlots[position].side)}`);
+            return `<button type="button" onclick="pickLineupPlayer(${playerId})" class="min-w-0 text-left px-3 py-2 rounded-xl border transition-all cursor-pointer ${isHere ? 'border-[#063B00] bg-emerald-50 ring-2 ring-[#063B00]/30' : (position < 0 ? 'border-slate-200 bg-white hover:border-[#063B00]' : 'border-slate-200 bg-slate-50 hover:border-[#063B00]')}">
+                <span class="block truncate text-xs font-bold ${position < 0 || isHere ? 'text-slate-800' : 'text-slate-500'}">${escapeLineupText(player.name)}</span>
+                <span class="block truncate text-[10px] ${position < 0 ? 'text-emerald-700' : 'text-slate-400'}">${escapeLineupText(note)}</span>
+            </button>`;
+        }).join('');
+        document.getElementById('lineupPickerClear').classList.toggle('hidden', !slot.playerId);
+        document.getElementById('lineupPickerModal').style.display = 'flex';
+    }
+
+    function closeLineupPicker() {
+        const modal = document.getElementById('lineupPickerModal');
+        if (modal) modal.style.display = 'none';
+        lineupPickerSlot = null;
+    }
+
+    // playerId null mengosongkan slot; pemain yang sudah di posisi lain dipindah ke slot ini
+    function pickLineupPlayer(playerId) {
+        if (lineupPickerSlot === null) return;
+        lineupSlots.forEach(slot => { if (playerId !== null && slot.playerId === playerId) slot.playerId = null; });
+        lineupSlots[lineupPickerSlot].playerId = playerId;
+        closeLineupPicker();
+        renderLineupEditor();
+    }
+
+    function submitLineupEditor(form) {
+        if (lineupSlots.some(slot => !slot.playerId)) return false;
+        form.querySelectorAll('input[name="lineup[]"]').forEach(input => input.remove());
+        lineupSlots.forEach(slot => {
+            const input = document.createElement('input');
+            input.type = 'hidden';
+            input.name = 'lineup[]';
+            input.value = slot.playerId;
+            form.appendChild(input);
+        });
+        document.getElementById('lineupEditorSave').disabled = true;
+        return true;
     }
 
     function openPlayerManageModal(playerId, playerName, action = 'pause') {

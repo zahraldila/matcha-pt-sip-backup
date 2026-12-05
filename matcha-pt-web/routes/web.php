@@ -54,7 +54,7 @@ Route::prefix('games')->name('games.')->group(function () {
     Route::middleware('auth')->group(function () {
         Route::post('/{id}/lock', [GameController::class, 'lockDrawing'])->whereNumber('id')->name('lock');
         Route::post('/{id}/team-pairs', [GameController::class, 'updateTeamPairs'])->whereNumber('id')->name('team-pairs');
-        Route::post('/{id}/round-swap', [GameController::class, 'swapRoundPlayers'])->whereNumber('id')->name('round-swap');
+        Route::post('/{id}/round-lineup', [GameController::class, 'arrangeRoundLineup'])->whereNumber('id')->name('round-lineup');
         Route::get('/create', [GameController::class, 'create'])->name('create');
         Route::get('/players/search', [GameController::class, 'searchPlayers'])->name('players.search');
         Route::post('/', [GameController::class, 'store'])->name('store');

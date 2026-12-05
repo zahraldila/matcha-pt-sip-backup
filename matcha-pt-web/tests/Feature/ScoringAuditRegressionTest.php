@@ -306,12 +306,12 @@ class ScoringAuditRegressionTest extends TestCase
         }
     }
 
-    public function test_host_swaps_two_players_in_the_unstarted_round_of_a_free_draw(): void
+    public function test_host_arranges_the_lineup_of_the_unstarted_round_of_a_free_draw(): void
     {
         [$session, $host, $players] = $this->createSession(5, 1, 'Total 21 Points', 'Undian Bebas');
         $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
         $this->completeRoundAndAdvance($session, $host, 1);
-        $this->actingAs($host)->get(route('games.drawing', $session->session_id))->assertOk()->assertSee('Tukar Posisi Pemain');
+        $this->actingAs($host)->get(route('games.drawing', $session->session_id))->assertOk()->assertSee('Susun Manual');
 
         $roundTwo = $this->scheduledRounds($session)[2];
         $match = $roundTwo['matches'][0];
@@ -319,11 +319,13 @@ class ScoringAuditRegressionTest extends TestCase
         $bench = collect($players)->firstWhere('nama', $benchName);
         [$courtA, $courtB] = [$match['team_a'][0], $match['team_b'][0]];
         $member = User::where('user_id', $players[1]->user_id)->first();
-        $swap = fn (int $a, int $b) => ['player_a' => $a, 'player_b' => $b];
+        // Slot urut per court: tim A lalu tim B. Pemain bangku naik ke tim A, courtA turun ke bangku.
+        $lineup = ['lineup' => [$bench->player_id, $courtB['id'], $match['team_a'][1]['id'], $match['team_b'][1]['id']]];
+        $url = route('games.round-lineup', $session->session_id);
 
-        $this->actingAs($member)->post(route('games.round-swap', $session->session_id), $swap($courtA['id'], $bench->player_id))->assertForbidden();
-        $this->actingAs($host)->post(route('games.round-swap', $session->session_id), $swap($courtA['id'], $bench->player_id))->assertSessionHas('success');
-        $this->actingAs($host)->post(route('games.round-swap', $session->session_id), $swap($courtB['id'], $match['team_a'][1]['id']))->assertSessionHas('success');
+        $this->actingAs($member)->post($url, $lineup)->assertForbidden();
+        $this->actingAs($host)->post($url, ['lineup' => [$bench->player_id, $courtB['id']]])->assertSessionHas('warning');
+        $this->actingAs($host)->post($url, $lineup)->assertSessionHas('success');
 
         $swappedRound = $this->scheduledRounds($session)[2];
         $teamA = $this->teamIds($swappedRound['matches'][0]['team_a']);
@@ -350,7 +352,7 @@ class ScoringAuditRegressionTest extends TestCase
         $scores = Cache::get("scoring.game_{$session->session_id}", []);
         $scores['_meta']['opened_round_2'] = true;
         Cache::put("scoring.game_{$session->session_id}", $scores, now()->addHour());
-        $this->actingAs($host)->post(route('games.round-swap', $session->session_id), $swap($courtA['id'], $bench->player_id))->assertSessionHas('warning');
+        $this->actingAs($host)->post($url, ['lineup' => [$courtA['id'], $courtB['id'], $match['team_a'][1]['id'], $match['team_b'][1]['id']]])->assertSessionHas('warning');
         $this->assertSame($swappedRound, $this->scheduledRounds($session)[2]);
     }
 

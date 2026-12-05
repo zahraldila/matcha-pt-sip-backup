@@ -1841,10 +1841,11 @@ class GameController extends Controller
     }
 
     /**
-     * Host menukar posisi dua pemain pada ronde aktif yang belum dimulai (format individu:
-     * Americano, Mexicano, Undian Bebas). Ronde lain tidak berubah.
+     * Host menyusun sendiri lineup ronde aktif yang belum dimulai (format individu: Americano,
+     * Mexicano, Undian Bebas). lineup berisi id pemain per slot lapangan, urut per court: tim A lalu tim B.
+     * Pemain aktif yang tidak dipilih masuk bangku. Ronde lain tidak berubah.
      */
-    public function swapRoundPlayers($id, Request $request)
+    public function arrangeRoundLineup($id, Request $request)
     {
         $session = SessionModel::with(['players', 'courts'])->findOrFail((int) $id);
         if (! Auth::check() || (Auth::user()->role !== 'admin' && (int) $session->host_user_id !== (int) Auth::user()->user_id)) {
@@ -1852,8 +1853,8 @@ class GameController extends Controller
         }
 
         $validated = $request->validate([
-            'player_a' => ['required', 'integer'],
-            'player_b' => ['required', 'integer', 'different:player_a'],
+            'lineup' => ['required', 'array', 'min:2'],
+            'lineup.*' => ['required', 'integer', 'distinct'],
         ]);
 
         $isTeamFormat = str_contains(strtolower($session->match_format ?? ScoringService::resolveSessionFormatName($session)), 'team');
@@ -1865,34 +1866,12 @@ class GameController extends Controller
 
         $excludedIds = array_map('intval', array_merge(ScoringService::getPausedPlayerIds($session), ScoringService::getWithdrawnPlayerIds($session)));
         $sessionPlayers = $session->players->keyBy(fn ($player) => (int) $player->player_id);
-        $playerA = $sessionPlayers->get((int) $validated['player_a']);
-        $playerB = $sessionPlayers->get((int) $validated['player_b']);
-        if (! $playerA || ! $playerB || array_intersect([(int) $playerA->player_id, (int) $playerB->player_id], $excludedIds)) {
-            return back()->with('warning', 'Pilih dua pemain aktif dalam sesi ini.');
+        $newLineup = array_map('intval', $validated['lineup']);
+        foreach ($newLineup as $playerId) {
+            if (! $sessionPlayers->has($playerId) || in_array($playerId, $excludedIds, true)) {
+                return back()->with('warning', 'Pilih hanya pemain aktif dalam sesi ini.');
+            }
         }
-
-        $toInfo = fn ($player) => ['id' => (int) $player->player_id, 'name' => $player->nama, 'gender' => $player->gender ?? 'Male', 'level' => $player->level ?? 'Intermediate'];
-        $replacementById = [(int) $playerA->player_id => $toInfo($playerB), (int) $playerB->player_id => $toInfo($playerA)];
-        $replacementByName = [$playerA->nama => $playerB->nama, $playerB->nama => $playerA->nama];
-        // Ronde menyimpan pemain sebagai {id, name} di tim dan sebagai daftar nama (team_*_names, resting, rotation_bench)
-        $swapInRound = function (array $node) use (&$swapInRound, $replacementById, $replacementByName): array {
-            $playerId = (int) ($node['id'] ?? $node['player_id'] ?? 0);
-            if ((isset($node['name']) || isset($node['nama'])) && isset($replacementById[$playerId])) {
-                $replacement = $replacementById[$playerId];
-
-                return array_merge($node, $replacement, isset($node['player_id']) ? ['player_id' => $replacement['id']] : []);
-            }
-            $isNameList = array_is_list($node);
-            foreach ($node as $key => $value) {
-                if (is_array($value)) {
-                    $node[$key] = $swapInRound($value);
-                } elseif ($isNameList && is_string($value) && isset($replacementByName[$value])) {
-                    $node[$key] = $replacementByName[$value];
-                }
-            }
-
-            return $node;
-        };
 
         $lock = Cache::lock("drawing.lock_{$session->session_id}", 5);
         $lock->block(3);
@@ -1901,24 +1880,74 @@ class GameController extends Controller
             $schedule = Cache::get($scheduleKey);
             $isTargetRound = fn ($key, $round) => is_array($round)
                 && (int) ($round['round'] ?? $round['round_number'] ?? preg_replace('/\D/', '', (string) $key)) === $roundNumber;
-            $swapped = false;
+            $targetRound = collect(['rounds', 'drawingData.rounds'])
+                ->flatMap(fn ($path) => collect((array) data_get($schedule, $path, []))->filter(fn ($round, $key) => $isTargetRound($key, $round))->values())
+                ->first();
+            $oldLineup = collect($targetRound['matches'] ?? [])
+                ->flatMap(fn ($match) => array_merge((array) ($match['team_a'] ?? []), (array) ($match['team_b'] ?? [])))
+                ->map(fn ($player) => (int) ($player['id'] ?? $player['player_id'] ?? 0))
+                ->all();
+            if (! $targetRound || count($oldLineup) !== count($newLineup) || in_array(0, $oldLineup, true) || count(array_unique($oldLineup)) !== count($oldLineup)) {
+                return back()->with('warning', 'Susunan lapangan sudah berubah. Muat ulang halaman drawing.');
+            }
+
+            // Lineup baru = permutasi posisi: slot lapangan berganti pemain, yang naik dari bangku
+            // menempati posisi bangku pemain yang turun dari lapangan.
+            $targetIdByOldId = [];
+            foreach ($oldLineup as $slot => $oldId) {
+                if ($oldId !== $newLineup[$slot]) {
+                    $targetIdByOldId[$oldId] = $newLineup[$slot];
+                }
+            }
+            foreach (array_combine(array_values(array_diff($newLineup, $oldLineup)), array_values(array_diff($oldLineup, $newLineup))) ?: [] as $benchId => $leavingId) {
+                $targetIdByOldId[$benchId] = $leavingId;
+            }
+            if ($targetIdByOldId === []) {
+                return back()->with('success', 'Lineup tidak berubah.');
+            }
+            if (array_diff(array_merge(array_keys($targetIdByOldId), $targetIdByOldId), $sessionPlayers->keys()->all())) {
+                return back()->with('warning', 'Susunan lapangan sudah berubah. Muat ulang halaman drawing.');
+            }
+
+            $toInfo = fn ($player) => ['id' => (int) $player->player_id, 'name' => $player->nama, 'gender' => $player->gender ?? 'Male', 'level' => $player->level ?? 'Intermediate'];
+            $replacementById = array_map(fn ($targetId) => $toInfo($sessionPlayers->get($targetId)), $targetIdByOldId);
+            $replacementByName = [];
+            foreach ($targetIdByOldId as $oldId => $targetId) {
+                $replacementByName[$sessionPlayers->get($oldId)->nama] = $sessionPlayers->get($targetId)->nama;
+            }
+            // Ronde menyimpan pemain sebagai {id, name} di tim dan sebagai daftar nama (team_*_names, resting, rotation_bench)
+            $swapInRound = function (array $node) use (&$swapInRound, $replacementById, $replacementByName): array {
+                $playerId = (int) ($node['id'] ?? $node['player_id'] ?? 0);
+                if ((isset($node['name']) || isset($node['nama'])) && isset($replacementById[$playerId])) {
+                    $replacement = $replacementById[$playerId];
+
+                    return array_merge($node, $replacement, isset($node['player_id']) ? ['player_id' => $replacement['id']] : []);
+                }
+                $isNameList = array_is_list($node);
+                foreach ($node as $key => $value) {
+                    if (is_array($value)) {
+                        $node[$key] = $swapInRound($value);
+                    } elseif ($isNameList && is_string($value) && isset($replacementByName[$value])) {
+                        $node[$key] = $replacementByName[$value];
+                    }
+                }
+
+                return $node;
+            };
+
             foreach (['rounds', 'drawingData.rounds'] as $path) {
                 foreach ((array) data_get($schedule, $path, []) as $key => $round) {
                     if ($isTargetRound($key, $round)) {
                         data_set($schedule, "{$path}.{$key}", $swapInRound($round));
-                        $swapped = true;
                     }
                 }
-            }
-            if (! $swapped) {
-                return back()->with('warning', 'Jadwal ronde belum tersedia. Muat ulang halaman drawing.');
             }
             if (is_array($schedule["round_{$roundNumber}"] ?? null)) {
                 $schedule["round_{$roundNumber}"] = $swapInRound($schedule["round_{$roundNumber}"]);
             }
             Cache::put($scheduleKey, $schedule, now()->addHours(12));
 
-            // Match ronde ini yang sudah tercatat di DB ikut ditukar agar scoring memakai susunan baru
+            // Match ronde ini yang sudah tercatat di DB ikut diganti agar scoring memakai susunan baru
             $drawing = ScoringService::getAuthoritativeDrawing($session);
             if ($drawing) {
                 $slots = ScoringService::matchSlotsPerRound($session);
@@ -1928,16 +1957,15 @@ class GameController extends Controller
                     ->reject(fn ($match) => ScoringService::isMatchProtectedFromAdjustment($match))
                     ->pluck('match_id');
                 $rows = MatchParticipant::whereIn('match_id', $matchIds)
-                    ->whereIn('player_id', array_keys($replacementById))
+                    ->whereIn('player_id', array_keys($targetIdByOldId))
                     ->get(['match_id', 'player_id', 'side']);
-                DB::transaction(function () use ($rows, $replacementById) {
-                    $sameMatch = $rows->count() === 2 && $rows[0]->match_id === $rows[1]->match_id;
-                    foreach ($rows as $index => $row) {
-                        MatchParticipant::where('match_id', $row->match_id)
-                            ->where('player_id', $row->player_id)
-                            ->update($sameMatch
-                                ? ['side' => $rows[1 - $index]->side]
-                                : ['player_id' => $replacementById[(int) $row->player_id]['id']]);
+                // Hapus dulu lalu sisipkan: pemain bisa berpindah dalam satu match tanpa bentrok primary key
+                DB::transaction(function () use ($rows, $targetIdByOldId) {
+                    foreach ($rows as $row) {
+                        MatchParticipant::where('match_id', $row->match_id)->where('player_id', $row->player_id)->delete();
+                    }
+                    foreach ($rows as $row) {
+                        MatchParticipant::insert(['match_id' => $row->match_id, 'player_id' => $targetIdByOldId[(int) $row->player_id], 'side' => $row->side]);
                     }
                 });
             }
@@ -1945,7 +1973,7 @@ class GameController extends Controller
             $lock->release();
         }
 
-        return back()->with('success', "Posisi {$playerA->nama} dan {$playerB->nama} berhasil ditukar.");
+        return back()->with('success', "Lineup Ronde {$roundNumber} berhasil disimpan.");
     }
 
     /**
