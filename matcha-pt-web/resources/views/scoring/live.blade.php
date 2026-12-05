@@ -4367,7 +4367,6 @@
     });
     syncRoundCompletionStatus();
     renderSessionPlayerReadiness();
-    renderLiveBench();
     initSupabaseRealtime();
 
     // Auto-dismiss Flash Success Banner
