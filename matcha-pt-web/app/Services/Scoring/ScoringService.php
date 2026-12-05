@@ -2826,16 +2826,6 @@ class ScoringService
             $remainingRoundCount = max(0, $totalRounds - $freezeUpToRound);
             $minRequiredPlayers = $isSingle ? 2 : 4;
 
-            // 2. Format Team Americano dengan pasangan tetap:
-            if ($isTeamFormat && ($reshuffle || ! isset($currentRounds[$freezeUpToRound + 1])) && $remainingRoundCount > 0 && count($allPlayers) >= 4 && count($allPlayers) % 2 === 0) {
-                // Undi ulang / ronde baru: pasangan tim tetap, hanya susunan lawan yang diundi
-                $reshuffled = (new TeamAmericanoService)->generateTeamRounds($allPlayers->toArray(), $courtCount, random_int(1000, 999999), $remainingRoundCount);
-                foreach (array_values($reshuffled['rounds'] ?? []) as $offset => $roundData) {
-                    $roundNumber = $freezeUpToRound + 1 + $offset;
-                    $roundData['round'] = $roundNumber;
-                    $currentRounds[$roundNumber] = $roundData;
-                }
-            }
             $standingsRounds = null;
             if ($remainingRoundCount > 0 && (str_contains($format, 'mexicano') || str_contains($format, 'undian'))) {
                 $standingsRounds = self::buildStandingsDrawnRounds(
@@ -2859,44 +2849,58 @@ class ScoringService
                     $roundData['resting'] = array_values(array_unique(array_merge($roundData['resting'] ?? [], $pausedPlayerNames)));
                     $updatedRounds[$roundNumber] = $roundData;
                 }
-            } elseif ($isTeamFormat) {
-                // Jangan memasangkan partner dengan orang lain secara diam-diam.
-                // Jika tim tidak lengkap karena partner keluar/istirahat, tandai tim dan match tersebut sebagai invalid/incomplete.
+            } elseif ($isTeamFormat && count($allPlayers) % 2 === 0) {
+                // Pasangan tetap = pemain sesi per dua (urutan team_slot, bisa ditukar Host). Pasangan yang
+                // anggotanya istirahat/keluar duduk di bangku; lawan diundi ulang dari pasangan yang lengkap.
+                $completePairPlayers = $allPlayers->values()->chunk(2)
+                    ->filter(fn ($pair) => $pair->every(fn ($p) => ! in_array((int) $p->player_id, $allExcludedIds, true)))
+                    ->flatten(1)
+                    ->values();
+                $teamRounds = ($remainingRoundCount > 0 && $completePairPlayers->count() >= 4)
+                    ? array_values((new TeamAmericanoService)->generateTeamRounds(
+                        $completePairPlayers->toArray(),
+                        $courtCount,
+                        $reshuffle ? random_int(1000, 999999) : null,
+                        $remainingRoundCount
+                    )['rounds'] ?? [])
+                    : [];
+                $toPlayerList = fn (array $team) => array_map(fn ($p) => ['id' => (int) $p['id'], 'name' => $p['name']], $team['players'] ?? []);
+                $activePlayerNames = $activePlayers->pluck('nama')->toArray();
+
                 for ($r = $freezeUpToRound + 1; $r <= $totalRounds; $r++) {
-                    $origRound = $currentRounds[$r] ?? ($currentRounds["round_{$r}"] ?? []);
-                    $matches = $origRound['matches'] ?? [];
-                    $adjustedMatches = [];
-
-                    foreach ($matches as $m) {
-                        $mCopy = $m;
-                        $teamAPlayerIds = array_column($m['team_a'] ?? ($m['teamA'] ?? []), 'id');
-                        $teamBPlayerIds = array_column($m['team_b'] ?? ($m['teamB'] ?? []), 'id');
-
-                        $teamAHasExcluded = ! empty(array_intersect($teamAPlayerIds, $allExcludedIds));
-                        $teamBHasExcluded = ! empty(array_intersect($teamBPlayerIds, $allExcludedIds));
-
-                        if ($teamAHasExcluded || $teamBHasExcluded) {
-                            $mCopy['can_activate'] = false;
-                            $mCopy['is_valid'] = false;
-                            $mCopy['incomplete_team'] = true;
-                            $mCopy['invalidation_reason'] = 'Pasangan tim tidak lengkap karena ada anggota tim yang keluar/istirahat. Memerlukan penataan tim oleh Host.';
-                        } else {
-                            $mCopy['can_activate'] = true;
-                            $mCopy['is_valid'] = true;
-                            $mCopy['incomplete_team'] = false;
-                            unset($mCopy['invalidation_reason']);
-                        }
-                        $adjustedMatches[] = $mCopy;
+                    $matches = [];
+                    $playingNames = [];
+                    foreach ($teamRounds[$r - $freezeUpToRound - 1]['matches'] ?? [] as $idx => $m) {
+                        $teamA = $toPlayerList($m['team_a']);
+                        $teamB = $toPlayerList($m['team_b']);
+                        $matches[] = [
+                            'court' => $idx + 1,
+                            'court_name' => $m['court_name'] ?? 'Court '.($idx + 1),
+                            'team_a' => $teamA,
+                            'team_b' => $teamB,
+                            'team_a_names' => array_column($teamA, 'name'),
+                            'team_b_names' => array_column($teamB, 'name'),
+                            'teamA_names' => array_column($teamA, 'name'),
+                            'teamB_names' => array_column($teamB, 'name'),
+                            'status' => 'Scheduled',
+                        ];
+                        $playingNames = array_merge($playingNames, array_column($teamA, 'name'), array_column($teamB, 'name'));
                     }
-
-                    $origRound['matches'] = $adjustedMatches;
-                    $origResting = $origRound['resting'] ?? [];
-                    $origRound['rotation_bench'] = $origResting;
-                    $origRound['paused_players'] = $pausedPlayerNames;
-                    $origRound['paused_player_ids'] = $allPausedIds;
-                    $origRound['withdrawn_players'] = $allWithdrawnIds;
-                    $origRound['resting'] = array_values(array_unique(array_merge($origResting, $pausedPlayerNames)));
-                    $updatedRounds[$r] = $origRound;
+                    $benchNames = array_values(array_diff($activePlayerNames, $playingNames));
+                    $updatedRounds[$r] = [
+                        'round' => $r,
+                        'round_number' => $r,
+                        'matches' => $matches,
+                        'rotation_bench' => $benchNames,
+                        'paused_players' => $pausedPlayerNames,
+                        'paused_player_ids' => $allPausedIds,
+                        'withdrawn_players' => $allWithdrawnIds,
+                        'resting' => array_values(array_unique(array_merge($benchNames, $pausedPlayerNames))),
+                    ];
+                    if ($matches === []) {
+                        $updatedRounds[$r]['has_insufficient_players'] = true;
+                        $updatedRounds[$r]['insufficient_reason'] = 'Pasangan tim yang lengkap kurang dari 2 tim. Tukar pasangan di panel Atur Pasangan atau aktifkan kembali pemain yang istirahat.';
+                    }
                 }
             } else {
                 // Americano Individu:
