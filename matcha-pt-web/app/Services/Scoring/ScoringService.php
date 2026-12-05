@@ -3092,7 +3092,7 @@ class ScoringService
             $cachedSchedule['drawingData'] = [
                 'format' => $format,
                 'mode' => $drawingMode,
-                'total_teams' => count($allPlayers),
+                'total_teams' => $isTeamFormat ? intdiv(count($allPlayers), 2) : count($allPlayers),
                 'total_rounds' => count($updatedRounds),
                 'total_matches' => array_sum(array_map(fn ($r) => count($r['matches'] ?? []), $updatedRounds)),
                 'rounds' => $drawingDataRounds,
@@ -3449,7 +3449,7 @@ class ScoringService
                 'drawingData' => [
                     'format' => $format,
                     'mode' => $drawingMode,
-                    'total_teams' => count($allPlayers),
+                    'total_teams' => str_contains(strtolower($format), 'team') ? intdiv(count($allPlayers), 2) : count($allPlayers),
                     'total_rounds' => count($rounds),
                     'total_matches' => array_sum(array_map(fn ($r) => count($r['matches'] ?? []), $rounds)),
                     'rounds' => $drawingDataRounds,

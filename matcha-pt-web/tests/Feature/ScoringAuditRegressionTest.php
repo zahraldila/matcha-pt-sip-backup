@@ -296,6 +296,7 @@ class ScoringAuditRegressionTest extends TestCase
         $this->actingAs($host)->post(route('games.team-pairs', $session->session_id), $swap)->assertRedirect();
 
         $this->assertNotEmpty($this->scheduledRounds($session)[1]['matches'] ?? []);
+        $this->assertSame(3, Cache::get("drawing.schedule_{$session->session_id}")['drawingData']['total_teams'] ?? null);
         $newPairs = [$this->idsOf($players, [0, 2]), $this->idsOf($players, [1, 3]), $this->idsOf($players, [4, 5])];
         foreach ($this->scheduledRounds($session) as $round) {
             foreach ($round['matches'] as $match) {
