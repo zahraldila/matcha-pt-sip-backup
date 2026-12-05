@@ -740,7 +740,7 @@
                             <input type="hidden" name="player_b" id="pairSwapB">
                             @foreach(array_chunk($pairParticipants, 2) as $pairIdx => $pair)
                                 <div class="flex items-center gap-1.5 text-xs">
-                                    <span class="w-11 shrink-0 text-[10px] font-bold text-slate-400">Tim {{ $pairIdx + 1 }}</span>
+                                    <span class="w-11 shrink-0 text-[10px] font-bold text-slate-400">Tim {{ $pairIdx < 26 ? chr(65 + $pairIdx) : $pairIdx + 1 }}</span>
                                     @foreach($pair as $member)
                                         @php
                                             $memberId = (int) ($member['id'] ?? 0);
