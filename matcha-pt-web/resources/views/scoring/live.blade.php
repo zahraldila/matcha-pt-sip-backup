@@ -205,9 +205,11 @@
         // $game dibangun dari getGameData() yang juga mengakses jenis_permainan
         $liveDrawingMode  = $game['jenis_permainan'] ?? 'Double'; // Akan ada jika getGameData() mengembalikannya
         $isLiveSingleMode = strtolower($liveDrawingMode) === 'single';
+        // match_format bisa "Undian Bebas / Double" atau lowercase; ambil nama format saja
+        $liveFormatName = ucwords(trim(explode('/', $game['match_format'] ?? '')[0]) ?: 'Americano');
         $matchFormatLabel = $isTeamFormat
-            ? 'Team Americano (Tim Tetap)'
-            : ('Americano ' . ($isLiveSingleMode ? 'Single (1 vs 1)' : 'Double (2 vs 2)'));
+            ? $liveFormatName . ' (Tim Tetap)'
+            : ($liveFormatName . ' ' . ($isLiveSingleMode ? 'Single (1 vs 1)' : 'Double (2 vs 2)'));
     @endphp
 
     @if(!empty($allRoundsList))

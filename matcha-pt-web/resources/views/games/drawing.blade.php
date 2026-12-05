@@ -27,10 +27,11 @@
     $drawingMode     = $drawingData['mode'] ?? 'Double';
     $isSingleMode    = strtolower($drawingMode) === 'single';
     $modeBadgeLabel  = $isSingleMode ? 'Single (1 vs 1)' : 'Double (2 vs 2)';
-    $matchFormatFull = ($game['match_format'] ?? 'Americano');
-    // Jika Americano (bukan Team Americano), tambahkan mode label
+    // match_format bisa "Undian Bebas / Double" atau lowercase; ambil nama format saja
+    $matchFormatFull = ucwords(trim(explode('/', $game['match_format'] ?? '')[0]) ?: 'Americano');
+    // Jika bukan format tim, tambahkan mode label
     if (!str_contains(strtolower($matchFormatFull), 'team')) {
-        $matchFormatFull = 'Americano ' . ($isSingleMode ? 'Single' : 'Double');
+        $matchFormatFull .= ' ' . ($isSingleMode ? 'Single' : 'Double');
     }
 
     $getGenderHelper = function($pName) use ($participantsMap, $game) {
