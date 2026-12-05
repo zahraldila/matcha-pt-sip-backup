@@ -715,6 +715,49 @@
                     </div>
                 </div>
 
+                @php
+                    $pairParticipants = array_values($game['participants'] ?? []);
+                    $canEditTeamPairs = ($isHost ?? false) && $isTeamFormat && count($pairParticipants) >= 4 && count($pairParticipants) % 2 === 0;
+                @endphp
+                @if($canEditTeamPairs)
+                    <!-- Atur Pasangan Tim: Host menukar dua pemain atau mengacak semua pasangan -->
+                    <div class="p-3.5 rounded-2xl bg-white/80 border border-slate-200/80 space-y-2 shadow-2xs">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-xs font-semibold text-slate-700">Atur Pasangan Tim</span>
+                            <form method="POST" action="{{ route('games.team-pairs', $game['id']) }}" onsubmit="return confirm('Acak semua pasangan tim? Set yang belum dimulai akan diundi ulang.')">
+                                @csrf
+                                <input type="hidden" name="action" value="shuffle">
+                                <button type="submit" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-bold text-[10px] transition-all cursor-pointer">
+                                    <i class="fa-solid fa-shuffle text-[9px]"></i> Acak Pasangan
+                                </button>
+                            </form>
+                        </div>
+                        <p class="text-[10px] text-slate-500 leading-relaxed">Klik dua pemain untuk menukar posisinya. Set yang sudah dimulai tidak berubah.</p>
+                        <form method="POST" action="{{ route('games.team-pairs', $game['id']) }}" id="formTeamPairSwap" class="space-y-1.5">
+                            @csrf
+                            <input type="hidden" name="action" value="swap">
+                            <input type="hidden" name="player_a" id="pairSwapA">
+                            <input type="hidden" name="player_b" id="pairSwapB">
+                            @foreach(array_chunk($pairParticipants, 2) as $pairIdx => $pair)
+                                <div class="flex items-center gap-1.5 text-xs">
+                                    <span class="w-11 shrink-0 text-[10px] font-bold text-slate-400">Tim {{ $pairIdx + 1 }}</span>
+                                    @foreach($pair as $member)
+                                        @php
+                                            $memberId = (int) ($member['id'] ?? 0);
+                                            $memberClass = in_array($memberId, $withdrawnPlayerIds ?? [], true)
+                                                ? 'border-rose-200 bg-rose-50/50 text-slate-400 line-through'
+                                                : (in_array($memberId, $pausedPlayerIds ?? [], true) ? 'border-amber-300 bg-amber-50 text-amber-800' : 'border-slate-200 bg-white text-slate-700');
+                                        @endphp
+                                        <button type="button" data-player-id="{{ $memberId }}" onclick="pickTeamPairSwap(this)" class="pair-swap-chip flex-1 min-w-0 truncate px-2 py-1 rounded-lg border {{ $memberClass }} text-left font-semibold transition-all cursor-pointer hover:border-[#063B00]">
+                                            {{ $member['name'] ?? 'Pemain' }}
+                                        </button>
+                                    @endforeach
+                                </div>
+                            @endforeach
+                        </form>
+                    </div>
+                @endif
+
                 <!-- Banner Edukatif: Belum Ada Pemain Bertanding -->
                 <div id="noPlayableMatchesBanner" class="hidden mb-3 p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs shadow-2xs transition-all">
                     <div class="flex items-start gap-2.5">
@@ -2232,6 +2275,19 @@
     }
 
     let pendingPlayerManage = { playerId: null, playerName: '', action: 'pause' };
+
+    // Atur Pasangan Tim: klik pertama menandai pemain, klik kedua mengirim penukaran
+    function pickTeamPairSwap(chip) {
+        const selected = document.querySelector('.pair-swap-chip.ring-2');
+        if (!selected || selected === chip) {
+            chip.classList.toggle('ring-2');
+            chip.classList.toggle('ring-[#063B00]');
+            return;
+        }
+        document.getElementById('pairSwapA').value = selected.dataset.playerId;
+        document.getElementById('pairSwapB').value = chip.dataset.playerId;
+        document.getElementById('formTeamPairSwap').submit();
+    }
 
     function openPlayerManageModal(playerId, playerName, action = 'pause') {
         if (!isHostUser) return;

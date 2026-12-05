@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\SchemaCache;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
@@ -95,7 +96,12 @@ class SessionModel extends Model
 
     public function players()
     {
-        return $this->belongsToMany(Player::class, 'tb_session_player', 'session_id', 'player_id');
+        $relation = $this->belongsToMany(Player::class, 'tb_session_player', 'session_id', 'player_id');
+
+        // Urutan ini menentukan pasangan tim (per dua). Agregat seperti count() wajib ->reorder() di Postgres.
+        return SchemaCache::hasColumn('tb_session_player', 'team_slot')
+            ? $relation->orderBy('tb_session_player.team_slot')
+            : $relation;
     }
 
     public function drawings()

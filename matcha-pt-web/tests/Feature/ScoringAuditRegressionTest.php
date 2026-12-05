@@ -265,6 +265,46 @@ class ScoringAuditRegressionTest extends TestCase
         $this->assertSame('Finished', $session->fresh()->status_session);
     }
 
+    public function test_team_americano_benches_the_whole_pair_when_one_member_rests(): void
+    {
+        [$session, $host, $players] = $this->createSession(6, 2, 'Total 21 Points', 'Team Americano');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+
+        $this->actingAs($host)->post(route('scoring.manage-player-status'), [
+            'game_id' => $session->session_id,
+            'player_id' => $players[2]->player_id,
+            'action' => 'pause',
+            'reason' => 'toilet',
+        ])->assertOk()->assertJson(['success' => true]);
+
+        $roundOne = $this->scheduledRounds($session)[1];
+        $this->assertCount(1, $roundOne['matches'], 'Pasangan P3 & P4 duduk, dua tim lengkap tetap bertanding.');
+        $sides = [$this->teamIds($roundOne['matches'][0]['team_a']), $this->teamIds($roundOne['matches'][0]['team_b'])];
+        sort($sides);
+        $this->assertSame([$this->idsOf($players, [0, 1]), $this->idsOf($players, [4, 5])], $sides);
+        $this->assertEqualsCanonicalizing(['P3', 'P4'], $roundOne['resting']);
+    }
+
+    public function test_host_swaps_team_partners_and_unstarted_rounds_use_the_new_pairs(): void
+    {
+        [$session, $host, $players] = $this->createSession(6, 2, 'Total 21 Points', 'Team Americano');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        $member = User::where('user_id', $players[1]->user_id)->first();
+        $swap = ['action' => 'swap', 'player_a' => $players[1]->player_id, 'player_b' => $players[2]->player_id];
+
+        $this->actingAs($member)->post(route('games.team-pairs', $session->session_id), $swap)->assertForbidden();
+        $this->actingAs($host)->post(route('games.team-pairs', $session->session_id), $swap)->assertRedirect();
+
+        $this->assertNotEmpty($this->scheduledRounds($session)[1]['matches'] ?? []);
+        $newPairs = [$this->idsOf($players, [0, 2]), $this->idsOf($players, [1, 3]), $this->idsOf($players, [4, 5])];
+        foreach ($this->scheduledRounds($session) as $round) {
+            foreach ($round['matches'] as $match) {
+                $this->assertContains($this->teamIds($match['team_a']), $newPairs);
+                $this->assertContains($this->teamIds($match['team_b']), $newPairs);
+            }
+        }
+    }
+
     public function test_recap_keeps_players_with_the_same_name_as_separate_rows(): void
     {
         [$session, $host, $players] = $this->createSession(4, 1, 'Total 21 Points');
@@ -362,7 +402,7 @@ class ScoringAuditRegressionTest extends TestCase
         for ($p = 1; $p <= $playerCount; $p++) {
             $user = $p === 1 ? $host : User::create(['nama' => "U{$p}", 'email' => "u{$p}_".uniqid().'@matcha.test', 'role' => 'member', 'password' => bcrypt('secret')]);
             $player = Player::create(['user_id' => $user->user_id, 'nama' => "P{$p}", 'gender' => 'Male', 'level' => 'Intermediate']);
-            DB::table('tb_session_player')->insert(['session_id' => $session->session_id, 'player_id' => $player->player_id]);
+            DB::table('tb_session_player')->insert(['session_id' => $session->session_id, 'player_id' => $player->player_id, 'team_slot' => $p]);
             $players[] = $player;
         }
 
@@ -401,6 +441,15 @@ class ScoringAuditRegressionTest extends TestCase
     private function scheduledRounds(SessionModel $session): array
     {
         return Cache::get("drawing.schedule_{$session->session_id}")['rounds'] ?? [];
+    }
+
+    /** @return array<int, int> */
+    private function idsOf(array $players, array $indexes): array
+    {
+        $ids = array_map(fn (int $index) => (int) $players[$index]->player_id, $indexes);
+        sort($ids);
+
+        return $ids;
     }
 
     /** @return array<int, int> */
@@ -481,6 +530,7 @@ class ScoringAuditRegressionTest extends TestCase
             $t->dateTime('withdrawn_at')->nullable();
             $t->text('withdrawn_reason')->nullable();
             $t->unsignedBigInteger('withdrawn_match_id')->nullable();
+            $t->unsignedBigInteger('team_slot')->nullable();
         });
         Schema::create('tb_match_format', function ($t) {
             $t->id('match_format_id');

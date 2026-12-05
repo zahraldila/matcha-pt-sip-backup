@@ -1240,7 +1240,7 @@ class GameController extends Controller
             $session->players()->attach($player->player_id);
 
             // Update status sesi jika sudah penuh
-            if ($session->players()->count() >= $quota) {
+            if ($session->players()->reorder()->count() >= $quota) {
                 $session->update(['status_session' => 'Ready for Drawing']);
             }
 
@@ -1254,7 +1254,7 @@ class GameController extends Controller
                 return response()->json([
                     'success' => true,
                     'message' => $successMsg,
-                    'joined_count' => $session->players()->count(),
+                    'joined_count' => $session->players()->reorder()->count(),
                     'quota' => $quota,
                 ]);
             }
@@ -1787,6 +1787,64 @@ class GameController extends Controller
             'withdrawnPlayerIds',
             'canRedrawRound'
         ));
+    }
+
+    /**
+     * Host menukar dua pemain antar pasangan tim, atau mengacak seluruh pasangan (format tim).
+     * Ronde yang sudah dimulai tetap; ronde berikutnya diundi ulang dengan pasangan baru.
+     */
+    public function updateTeamPairs($id, Request $request)
+    {
+        $session = SessionModel::with(['players', 'courts'])->findOrFail((int) $id);
+        if (! Auth::check() || (Auth::user()->role !== 'admin' && (int) $session->host_user_id !== (int) Auth::user()->user_id)) {
+            abort(403);
+        }
+
+        $validated = $request->validate([
+            'action' => ['required', Rule::in(['swap', 'shuffle'])],
+            'player_a' => ['required_if:action,swap', 'integer'],
+            'player_b' => ['required_if:action,swap', 'integer', 'different:player_a'],
+        ]);
+
+        $playerCount = $session->players->count();
+        $isTeamFormat = str_contains(strtolower($session->match_format ?? ScoringService::resolveSessionFormatName($session)), 'team');
+        $isFinished = in_array(strtolower((string) $session->status_session), ['finished', 'completed', 'selesai'], true);
+        if (! $isTeamFormat || $playerCount < 4 || $playerCount % 2 !== 0 || $isFinished || ! SchemaCache::hasColumn('tb_session_player', 'team_slot')) {
+            return back()->with('warning', 'Pasangan tim tidak dapat diubah untuk sesi ini.');
+        }
+
+        $slots = DB::table('tb_session_player')->where('session_id', $session->session_id)->pluck('team_slot', 'player_id');
+        if ($validated['action'] === 'swap') {
+            $playerA = (int) $validated['player_a'];
+            $playerB = (int) $validated['player_b'];
+            if (! $slots->has($playerA) || ! $slots->has($playerB)) {
+                return back()->with('warning', 'Pemain tidak terdaftar dalam sesi ini.');
+            }
+            $newSlots = [$playerA => $slots[$playerB], $playerB => $slots[$playerA]];
+        } else {
+            $newSlots = $slots->keys()->shuffle()->combine($slots->values()->sort()->values())->all();
+        }
+
+        DB::transaction(function () use ($session, $newSlots) {
+            foreach ($newSlots as $playerId => $slot) {
+                DB::table('tb_session_player')
+                    ->where('session_id', $session->session_id)
+                    ->where('player_id', $playerId)
+                    ->update(['team_slot' => $slot]);
+            }
+        });
+
+        $savedScores = Cache::get("scoring.game_{$session->session_id}", []);
+        $activeRound = (int) preg_replace('/[^0-9]/', '', (string) ($savedScores['_meta']['active_round'] ?? 'round_1')) ?: 1;
+        $session->unsetRelation('players');
+        ScoringService::adjustFutureScheduleCore(
+            $session,
+            ScoringService::getWithdrawnPlayerIds($session),
+            ScoringService::getPausedPlayerIds($session),
+            $activeRound
+        );
+
+        return back()->with('success', $validated['action'] === 'swap' ? 'Pasangan tim berhasil ditukar.' : 'Pasangan tim berhasil diacak.');
     }
 
     public function lockDrawing($id, Request $request)

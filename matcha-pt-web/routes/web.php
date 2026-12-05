@@ -53,6 +53,7 @@ Route::prefix('games')->name('games.')->group(function () {
     // Protected: Lock Drawing, Create Game Wizard, Schedule Sesi Mabar
     Route::middleware('auth')->group(function () {
         Route::post('/{id}/lock', [GameController::class, 'lockDrawing'])->whereNumber('id')->name('lock');
+        Route::post('/{id}/team-pairs', [GameController::class, 'updateTeamPairs'])->whereNumber('id')->name('team-pairs');
         Route::get('/create', [GameController::class, 'create'])->name('create');
         Route::get('/players/search', [GameController::class, 'searchPlayers'])->name('players.search');
         Route::post('/', [GameController::class, 'store'])->name('store');
