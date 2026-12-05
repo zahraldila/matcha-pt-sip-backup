@@ -758,6 +758,28 @@
                     </div>
                 @endif
 
+                @php
+                    $canSwapRoundPlayers = ($isHost ?? false) && ! $isTeamFormat && (! ($isLocked ?? false) || ($canRedrawRound ?? false));
+                    $swapCandidates = array_filter($pairParticipants, fn ($member) => ! in_array((int) ($member['id'] ?? 0), array_merge($pausedPlayerIds ?? [], $withdrawnPlayerIds ?? []), true));
+                @endphp
+                @if($canSwapRoundPlayers && count($swapCandidates) >= 2)
+                    <!-- Tukar Posisi Pemain: Host menyusun sendiri pasangan & lawan ronde yang belum dimulai -->
+                    <div class="p-3.5 rounded-2xl bg-white/80 border border-slate-200/80 space-y-2 shadow-2xs">
+                        <span class="text-xs font-semibold text-slate-700">Tukar Posisi Pemain</span>
+                        <p class="text-[10px] text-slate-500 leading-relaxed">Klik dua pemain untuk menukar posisinya di ronde yang belum dimulai. Pemain di bangku cadangan bisa ditukar dengan pemain di lapangan.</p>
+                        <form method="POST" action="{{ route('games.round-swap', $game['id']) }}" class="grid grid-cols-2 gap-1.5 text-xs">
+                            @csrf
+                            <input type="hidden" name="player_a">
+                            <input type="hidden" name="player_b">
+                            @foreach($swapCandidates as $member)
+                                <button type="button" data-player-id="{{ (int) $member['id'] }}" onclick="pickTeamPairSwap(this)" class="pair-swap-chip min-w-0 truncate px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 text-left font-semibold transition-all cursor-pointer hover:border-[#063B00]">
+                                    {{ $member['name'] ?? 'Pemain' }}
+                                </button>
+                            @endforeach
+                        </form>
+                    </div>
+                @endif
+
                 <!-- Banner Edukatif: Belum Ada Pemain Bertanding -->
                 <div id="noPlayableMatchesBanner" class="hidden mb-3 p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs shadow-2xs transition-all">
                     <div class="flex items-start gap-2.5">
@@ -2276,17 +2298,18 @@
 
     let pendingPlayerManage = { playerId: null, playerName: '', action: 'pause' };
 
-    // Atur Pasangan Tim: klik pertama menandai pemain, klik kedua mengirim penukaran
+    // Atur Pasangan Tim / Tukar Posisi Pemain: klik pertama menandai pemain, klik kedua mengirim penukaran
     function pickTeamPairSwap(chip) {
-        const selected = document.querySelector('.pair-swap-chip.ring-2');
+        const form = chip.closest('form');
+        const selected = form.querySelector('.pair-swap-chip.ring-2');
         if (!selected || selected === chip) {
             chip.classList.toggle('ring-2');
             chip.classList.toggle('ring-[#063B00]');
             return;
         }
-        document.getElementById('pairSwapA').value = selected.dataset.playerId;
-        document.getElementById('pairSwapB').value = chip.dataset.playerId;
-        document.getElementById('formTeamPairSwap').submit();
+        form.querySelector('[name="player_a"]').value = selected.dataset.playerId;
+        form.querySelector('[name="player_b"]').value = chip.dataset.playerId;
+        form.submit();
     }
 
     function openPlayerManageModal(playerId, playerName, action = 'pause') {

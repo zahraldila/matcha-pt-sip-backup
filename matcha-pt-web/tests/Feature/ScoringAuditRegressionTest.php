@@ -306,6 +306,54 @@ class ScoringAuditRegressionTest extends TestCase
         }
     }
 
+    public function test_host_swaps_two_players_in_the_unstarted_round_of_a_free_draw(): void
+    {
+        [$session, $host, $players] = $this->createSession(5, 1, 'Total 21 Points', 'Undian Bebas');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        $this->completeRoundAndAdvance($session, $host, 1);
+        $this->actingAs($host)->get(route('games.drawing', $session->session_id))->assertOk()->assertSee('Tukar Posisi Pemain');
+
+        $roundTwo = $this->scheduledRounds($session)[2];
+        $match = $roundTwo['matches'][0];
+        $benchName = $roundTwo['rotation_bench'][0];
+        $bench = collect($players)->firstWhere('nama', $benchName);
+        [$courtA, $courtB] = [$match['team_a'][0], $match['team_b'][0]];
+        $member = User::where('user_id', $players[1]->user_id)->first();
+        $swap = fn (int $a, int $b) => ['player_a' => $a, 'player_b' => $b];
+
+        $this->actingAs($member)->post(route('games.round-swap', $session->session_id), $swap($courtA['id'], $bench->player_id))->assertForbidden();
+        $this->actingAs($host)->post(route('games.round-swap', $session->session_id), $swap($courtA['id'], $bench->player_id))->assertSessionHas('success');
+        $this->actingAs($host)->post(route('games.round-swap', $session->session_id), $swap($courtB['id'], $match['team_a'][1]['id']))->assertSessionHas('success');
+
+        $swappedRound = $this->scheduledRounds($session)[2];
+        $teamA = $this->teamIds($swappedRound['matches'][0]['team_a']);
+        $teamB = $this->teamIds($swappedRound['matches'][0]['team_b']);
+        $expectedA = [(int) $bench->player_id, (int) $courtB['id']];
+        $expectedB = [(int) $match['team_a'][1]['id'], (int) $match['team_b'][1]['id']];
+        sort($expectedA);
+        sort($expectedB);
+        $this->assertSame([$expectedA, $expectedB], [$teamA, $teamB]);
+        $this->assertSame([$courtA['name']], $swappedRound['rotation_bench']);
+        $this->assertContains($bench->nama, $swappedRound['matches'][0]['team_a_names']);
+
+        $dbSides = DB::table('tb_match_participant')
+            ->join('tb_match', 'tb_match.match_id', '=', 'tb_match_participant.match_id')
+            ->where('tb_match.nomor_match', 2)
+            ->pluck('tb_match_participant.side', 'tb_match_participant.player_id')
+            ->map(fn ($side) => strtoupper($side))
+            ->sortKeys()
+            ->all();
+        $expectedSides = array_fill_keys($expectedA, 'A') + array_fill_keys($expectedB, 'B');
+        ksort($expectedSides);
+        $this->assertSame($expectedSides, $dbSides, 'Match ronde yang sudah tercatat di DB ikut ditukar.');
+
+        $scores = Cache::get("scoring.game_{$session->session_id}", []);
+        $scores['_meta']['opened_round_2'] = true;
+        Cache::put("scoring.game_{$session->session_id}", $scores, now()->addHour());
+        $this->actingAs($host)->post(route('games.round-swap', $session->session_id), $swap($courtA['id'], $bench->player_id))->assertSessionHas('warning');
+        $this->assertSame($swappedRound, $this->scheduledRounds($session)[2]);
+    }
+
     public function test_recap_keeps_players_with_the_same_name_as_separate_rows(): void
     {
         [$session, $host, $players] = $this->createSession(4, 1, 'Total 21 Points');

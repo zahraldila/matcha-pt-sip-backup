@@ -1431,15 +1431,8 @@ class GameController extends Controller
         $canRedrawRound = false;
         if ($isHost && $isLocked) {
             $sessionStatus = strtolower((string) ($dbSession->status_session ?? ''));
-            $redrawRoundNumber = (int) (preg_replace('/[^0-9]/', '', (string) ($savedScores['_meta']['active_round'] ?? 'round_1')) ?: 1);
-            $redrawRoundStarted = ! empty($savedScores['_meta']["opened_round_{$redrawRoundNumber}"]);
-            foreach ($savedScores as $scoreKey => $scoreValue) {
-                $isRedrawRoundKey = $scoreKey === "round_{$redrawRoundNumber}" || str_starts_with((string) $scoreKey, "round_{$redrawRoundNumber}_");
-                if ($isRedrawRoundKey && is_array($scoreValue) && (($scoreValue['games_a'] ?? 0) > 0 || ($scoreValue['games_b'] ?? 0) > 0 || in_array($scoreValue['status'] ?? '', ['completed', 'stopped'], true))) {
-                    $redrawRoundStarted = true;
-                }
-            }
-            $canRedrawRound = ! $redrawRoundStarted && ! in_array($sessionStatus, ['completed', 'finished', 'selesai'], true);
+            $redrawRoundNumber = $this->unstartedActiveRound($savedScores);
+            $canRedrawRound = $redrawRoundNumber !== null && ! in_array($sessionStatus, ['completed', 'finished', 'selesai'], true);
 
             if ($canRedrawRound && ($request->has('shuffle') || $request->has('seed'))) {
                 ScoringService::adjustFutureScheduleCore(
@@ -1845,6 +1838,133 @@ class GameController extends Controller
         );
 
         return back()->with('success', $validated['action'] === 'swap' ? 'Pasangan tim berhasil ditukar.' : 'Pasangan tim berhasil diacak.');
+    }
+
+    /**
+     * Host menukar posisi dua pemain pada ronde aktif yang belum dimulai (format individu:
+     * Americano, Mexicano, Undian Bebas). Ronde lain tidak berubah.
+     */
+    public function swapRoundPlayers($id, Request $request)
+    {
+        $session = SessionModel::with(['players', 'courts'])->findOrFail((int) $id);
+        if (! Auth::check() || (Auth::user()->role !== 'admin' && (int) $session->host_user_id !== (int) Auth::user()->user_id)) {
+            abort(403);
+        }
+
+        $validated = $request->validate([
+            'player_a' => ['required', 'integer'],
+            'player_b' => ['required', 'integer', 'different:player_a'],
+        ]);
+
+        $isTeamFormat = str_contains(strtolower($session->match_format ?? ScoringService::resolveSessionFormatName($session)), 'team');
+        $isFinished = in_array(strtolower((string) $session->status_session), ['finished', 'completed', 'selesai'], true);
+        $roundNumber = $this->unstartedActiveRound(Cache::get("scoring.game_{$session->session_id}", []));
+        if ($isTeamFormat || $isFinished || $roundNumber === null) {
+            return back()->with('warning', 'Posisi pemain tidak dapat diubah karena ronde sudah dimulai.');
+        }
+
+        $excludedIds = array_map('intval', array_merge(ScoringService::getPausedPlayerIds($session), ScoringService::getWithdrawnPlayerIds($session)));
+        $sessionPlayers = $session->players->keyBy(fn ($player) => (int) $player->player_id);
+        $playerA = $sessionPlayers->get((int) $validated['player_a']);
+        $playerB = $sessionPlayers->get((int) $validated['player_b']);
+        if (! $playerA || ! $playerB || array_intersect([(int) $playerA->player_id, (int) $playerB->player_id], $excludedIds)) {
+            return back()->with('warning', 'Pilih dua pemain aktif dalam sesi ini.');
+        }
+
+        $toInfo = fn ($player) => ['id' => (int) $player->player_id, 'name' => $player->nama, 'gender' => $player->gender ?? 'Male', 'level' => $player->level ?? 'Intermediate'];
+        $replacementById = [(int) $playerA->player_id => $toInfo($playerB), (int) $playerB->player_id => $toInfo($playerA)];
+        $replacementByName = [$playerA->nama => $playerB->nama, $playerB->nama => $playerA->nama];
+        // Ronde menyimpan pemain sebagai {id, name} di tim dan sebagai daftar nama (team_*_names, resting, rotation_bench)
+        $swapInRound = function (array $node) use (&$swapInRound, $replacementById, $replacementByName): array {
+            $playerId = (int) ($node['id'] ?? $node['player_id'] ?? 0);
+            if ((isset($node['name']) || isset($node['nama'])) && isset($replacementById[$playerId])) {
+                $replacement = $replacementById[$playerId];
+
+                return array_merge($node, $replacement, isset($node['player_id']) ? ['player_id' => $replacement['id']] : []);
+            }
+            $isNameList = array_is_list($node);
+            foreach ($node as $key => $value) {
+                if (is_array($value)) {
+                    $node[$key] = $swapInRound($value);
+                } elseif ($isNameList && is_string($value) && isset($replacementByName[$value])) {
+                    $node[$key] = $replacementByName[$value];
+                }
+            }
+
+            return $node;
+        };
+
+        $lock = Cache::lock("drawing.lock_{$session->session_id}", 5);
+        $lock->block(3);
+        try {
+            $scheduleKey = "drawing.schedule_{$session->session_id}";
+            $schedule = Cache::get($scheduleKey);
+            $isTargetRound = fn ($key, $round) => is_array($round)
+                && (int) ($round['round'] ?? $round['round_number'] ?? preg_replace('/\D/', '', (string) $key)) === $roundNumber;
+            $swapped = false;
+            foreach (['rounds', 'drawingData.rounds'] as $path) {
+                foreach ((array) data_get($schedule, $path, []) as $key => $round) {
+                    if ($isTargetRound($key, $round)) {
+                        data_set($schedule, "{$path}.{$key}", $swapInRound($round));
+                        $swapped = true;
+                    }
+                }
+            }
+            if (! $swapped) {
+                return back()->with('warning', 'Jadwal ronde belum tersedia. Muat ulang halaman drawing.');
+            }
+            if (is_array($schedule["round_{$roundNumber}"] ?? null)) {
+                $schedule["round_{$roundNumber}"] = $swapInRound($schedule["round_{$roundNumber}"]);
+            }
+            Cache::put($scheduleKey, $schedule, now()->addHours(12));
+
+            // Match ronde ini yang sudah tercatat di DB ikut ditukar agar scoring memakai susunan baru
+            $drawing = ScoringService::getAuthoritativeDrawing($session);
+            if ($drawing) {
+                $slots = ScoringService::matchSlotsPerRound($session);
+                $matchIds = GameMatch::where('drawing_id', $drawing->drawing_id)
+                    ->whereBetween('nomor_match', [($roundNumber - 1) * $slots + 1, $roundNumber * $slots])
+                    ->get()
+                    ->reject(fn ($match) => ScoringService::isMatchProtectedFromAdjustment($match))
+                    ->pluck('match_id');
+                $rows = MatchParticipant::whereIn('match_id', $matchIds)
+                    ->whereIn('player_id', array_keys($replacementById))
+                    ->get(['match_id', 'player_id', 'side']);
+                DB::transaction(function () use ($rows, $replacementById) {
+                    $sameMatch = $rows->count() === 2 && $rows[0]->match_id === $rows[1]->match_id;
+                    foreach ($rows as $index => $row) {
+                        MatchParticipant::where('match_id', $row->match_id)
+                            ->where('player_id', $row->player_id)
+                            ->update($sameMatch
+                                ? ['side' => $rows[1 - $index]->side]
+                                : ['player_id' => $replacementById[(int) $row->player_id]['id']]);
+                    }
+                });
+            }
+        } finally {
+            $lock->release();
+        }
+
+        return back()->with('success', "Posisi {$playerA->nama} dan {$playerB->nama} berhasil ditukar.");
+    }
+
+    /**
+     * Nomor ronde aktif bila belum dimulai (belum dibuka scoring dan belum ada skor); null bila sudah dimulai.
+     */
+    private function unstartedActiveRound(array $savedScores): ?int
+    {
+        $roundNumber = (int) (preg_replace('/[^0-9]/', '', (string) ($savedScores['_meta']['active_round'] ?? 'round_1')) ?: 1);
+        if (! empty($savedScores['_meta']["opened_round_{$roundNumber}"])) {
+            return null;
+        }
+        foreach ($savedScores as $scoreKey => $scoreValue) {
+            $isRoundKey = $scoreKey === "round_{$roundNumber}" || str_starts_with((string) $scoreKey, "round_{$roundNumber}_");
+            if ($isRoundKey && is_array($scoreValue) && (($scoreValue['games_a'] ?? 0) > 0 || ($scoreValue['games_b'] ?? 0) > 0 || in_array($scoreValue['status'] ?? '', ['completed', 'stopped'], true))) {
+                return null;
+            }
+        }
+
+        return $roundNumber;
     }
 
     public function lockDrawing($id, Request $request)
