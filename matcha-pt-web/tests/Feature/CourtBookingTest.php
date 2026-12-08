@@ -291,10 +291,14 @@ class CourtBookingTest extends TestCase
         $this->book($this->player, [8, 9]);
         $booking = Booking::sole();
 
+        $bookedTotal = (int) $booking->total_harga;
+        $this->court->update(['harga_per_jam' => (int) $this->court->harga_per_jam + 55000]);
+
         $this->actingAs($this->owner)->getJson("/courts/{$this->court->court_id}/jadwal?tanggal={$this->date}&booking={$booking->booking_id}")
             ->assertJsonPath('slots.2.milik_saya', true);
         $this->post("/owner/bookings/{$booking->booking_id}/reschedule", ['tanggal' => $this->date, 'jam' => [9, 10]])->assertSessionHasNoErrors();
         $this->assertSame([9, 10], $booking->fresh()->hours());
+        $this->assertSame($bookedTotal, (int) $booking->fresh()->total_harga, 'Reschedule memakai harga per jam saat booking dibuat.');
 
         $otherOwner = User::create(['nama' => 'Lain', 'email' => 'lain@t.id', 'role' => 'venue_owner']);
         $this->actingAs($otherOwner)->post("/owner/bookings/{$booking->booking_id}/reschedule", ['tanggal' => $this->date, 'jam' => [14]])->assertNotFound();

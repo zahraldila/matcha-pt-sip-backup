@@ -91,7 +91,8 @@ class BookingService
     {
         $court = $booking->court;
         $hours = $this->validateHours($court, $date, $hours);
-        $price = $booking->tipe === 'blokir' ? 0 : (int) $court->harga_per_jam;
+        // Harga per jam tetap seperti saat booking dibuat; perubahan harga court tidak berlaku surut.
+        $price = $booking->tipe === 'blokir' ? 0 : (int) ($booking->slots()->value('harga') ?? $court->harga_per_jam);
 
         return $this->guardDouble(fn () => DB::transaction(function () use ($booking, $date, $hours, $price) {
             // Lepas slot lama dulu agar jam yang sama di tanggal yang sama boleh dipilih lagi.
