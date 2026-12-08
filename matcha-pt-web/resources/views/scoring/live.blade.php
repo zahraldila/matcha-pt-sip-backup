@@ -2838,7 +2838,9 @@
                 && (Number(payload.games_a ?? payload.score_a ?? 0) !== Number(st.gamesA || 0)
                     || Number(payload.games_b ?? payload.score_b ?? 0) !== Number(st.gamesB || 0)
                     || Number(payload.idx_a ?? 0) !== Number(st.idxA || 0)
-                    || Number(payload.idx_b ?? 0) !== Number(st.idxB || 0));
+                    || Number(payload.idx_b ?? 0) !== Number(st.idxB || 0)
+                    // Skor sama tetapi server sudah selesai/dihentikan: layar basi masih "Sedang Berlangsung"
+                    || (['completed', 'stopped'].includes(payload.status) && !st.matchDone));
 
             // Jika payload berasal dari perangkat Host ini sendiri atau versinya <= versi aksi lokal Host:
             // Cukup update serverVersion di background. DILARANG memanggil applyServerScore selama ada aksi lokal agar poin tidak rollback!
