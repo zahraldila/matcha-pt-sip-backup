@@ -475,7 +475,7 @@ class CommunityController extends Controller
         if ($request->input('remove_logo') == '1' || $request->input('remove_logo') === true) {
             if (! empty($community->logo)) {
                 try {
-                    $storageService->deleteLogo($community->logo);
+                    $this->deleteCommunityLogo($community);
                 } catch (\Throwable $e) {
                     Log::warning('Logo delete error during update: '.$e->getMessage());
                 }
@@ -550,20 +550,15 @@ class CommunityController extends Controller
             // 1. Lepas keanggotaan seluruh pemain di komunitas ini agar tidak melanggar foreign key
             Player::where('community_id', $community->community_id)->update(['community_id' => null]);
 
-            // 2. Hapus file logo dari storage jika berupa file lokal
-            if (! empty($community->logo) && str_contains($community->logo, 'uploads/community-logos/')) {
-                $localPath = public_path($community->logo);
-                if (file_exists($localPath)) {
-                    @unlink($localPath);
-                }
-            }
-
-            // 3. Hapus record komunitas
+            // 2. Hapus record komunitas
             $communityName = $community->nama_community;
             $community->delete();
 
             DB::commit();
             $this->clearCommunityCaches();
+
+            // 3. Hapus file logo setelah commit, agar rollback tidak meninggalkan komunitas tanpa logo
+            $this->deleteCommunityLogo($community);
 
             if ($request->expectsJson()) {
                 return response()->json([
@@ -608,27 +603,49 @@ class CommunityController extends Controller
 
         try {
             DB::beginTransaction();
+            $deletedCommunities = [];
             foreach ($ids as $id) {
                 $community = Community::find($id);
                 if ($community) {
                     Player::where('community_id', $community->community_id)->update(['community_id' => null]);
-                    if (! empty($community->logo) && str_contains($community->logo, 'uploads/community-logos/')) {
-                        $localPath = public_path($community->logo);
-                        if (file_exists($localPath)) {
-                            @unlink($localPath);
-                        }
-                    }
                     $community->delete();
+                    $deletedCommunities[] = $community;
                 }
             }
             DB::commit();
             $this->clearCommunityCaches();
+            foreach ($deletedCommunities as $community) {
+                $this->deleteCommunityLogo($community);
+            }
 
             return back()->with('success', count($ids).' komunitas berhasil dihapus.');
         } catch (\Throwable $e) {
             DB::rollBack();
 
             return back()->with('error', 'Gagal menghapus komunitas: '.$e->getMessage());
+        }
+    }
+
+    /**
+     * Hapus file logo komunitas dari storage (lokal/Supabase).
+     * Logo dari URL luar, atau file yang juga dipakai komunitas lain, tidak dihapus.
+     */
+    private function deleteCommunityLogo(Community $community): void
+    {
+        $logo = (string) $community->logo;
+        $fileName = basename((string) parse_url($logo, PHP_URL_PATH));
+        $isOwnStorage = str_contains($logo, 'uploads/community-logos/') || str_contains($logo, '/storage/v1/object/public/');
+
+        if ($fileName === '' || ! $isOwnStorage) {
+            return;
+        }
+
+        $usedByOtherCommunity = Community::where('community_id', '!=', $community->community_id)
+            ->where('logo', 'like', '%'.$fileName)
+            ->exists();
+
+        if (! $usedByOtherCommunity) {
+            app(SupabaseStorageService::class)->deleteLogo($logo);
         }
     }
 

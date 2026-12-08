@@ -7,6 +7,8 @@ use App\Models\Player;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
@@ -410,6 +412,32 @@ class PublicCommunityTest extends TestCase
     /**
      * Test 15: Pembuat komunitas (creator) dapat menghapus komunitasnya dan keanggotaan pemain di-detach dengan benar.
      */
+    public function test_deleting_community_removes_its_logo_file_unless_shared(): void
+    {
+        Http::fake();
+        $creator = User::create([
+            'nama' => 'Logo Creator',
+            'email' => 'logocreator@example.com',
+            'password' => bcrypt('secret'),
+            'role' => 'member',
+        ]);
+        $dir = public_path('uploads/community-logos');
+        File::ensureDirectoryExists($dir);
+        File::put("{$dir}/logo_qc_own.png", 'x');
+        File::put("{$dir}/logo_qc_shared.png", 'x');
+
+        $own = $this->createCommunity(['created_by' => $creator->user_id, 'logo' => asset('uploads/community-logos/logo_qc_own.png')]);
+        $shared = $this->createCommunity(['created_by' => $creator->user_id, 'logo' => asset('uploads/community-logos/logo_qc_shared.png')]);
+        $this->createCommunity(['logo' => asset('uploads/community-logos/logo_qc_shared.png')]);
+
+        $this->actingAs($creator)->delete('/communities/'.$own->community_id)->assertRedirect(route('communities.index'));
+        $this->delete('/communities/'.$shared->community_id)->assertRedirect(route('communities.index'));
+
+        $this->assertFileDoesNotExist("{$dir}/logo_qc_own.png");
+        $this->assertFileExists("{$dir}/logo_qc_shared.png");
+        File::delete("{$dir}/logo_qc_shared.png");
+    }
+
     public function test_creator_can_delete_community_and_members_are_detached(): void
     {
         $creator = User::create([
