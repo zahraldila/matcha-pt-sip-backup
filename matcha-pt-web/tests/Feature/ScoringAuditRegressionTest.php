@@ -340,6 +340,22 @@ class ScoringAuditRegressionTest extends TestCase
         $this->assertSame($matchups, array_values(array_unique($matchups)), 'Tiap tim bertemu lawan berbeda di ronde sisa.');
     }
 
+    public function test_score_polling_with_a_mismatched_round_does_not_copy_scores_into_another_match(): void
+    {
+        [$session, $host] = $this->createSession(8, 2, 'Total 21 Points');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        $this->postPoints($host, $session, 'round_1', 1, 2, ['A', 'A'])->assertOk();
+        Cache::forget("scoring.game_{$session->session_id}.round_1_court_1");
+        Cache::forget("scoring.game_{$session->session_id}");
+
+        // A guest asks for round 1 while naming the round 2 match key
+        auth()->logout();
+        $this->getJson(route('scoring.get-score', ['gameId' => $session->session_id, 'round' => 'round_1', 'match_key' => 'round_2_court_1']))->assertOk();
+
+        $this->assertNull(Cache::get("scoring.game_{$session->session_id}.round_2_court_1"));
+        $this->assertArrayNotHasKey('round_2_court_1', Cache::get("scoring.game_{$session->session_id}", []));
+    }
+
     public function test_host_arranges_the_lineup_of_the_unstarted_round_of_a_free_draw(): void
     {
         [$session, $host, $players] = $this->createSession(5, 1, 'Total 21 Points', 'Undian Bebas');

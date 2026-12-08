@@ -266,6 +266,10 @@ class ScoringController extends Controller
         if (! $matchKey) {
             $matchKey = $round;
         }
+        // Ronde ikut match_key: ronde lain di URL akan menyalin skor DB ronde itu ke cache match ini
+        if (preg_match('/^(round_\d+)/', $matchKey, $mR)) {
+            $round = $mR[1];
+        }
 
         $isMultiCourt = str_contains($matchKey, '_court_');
 
