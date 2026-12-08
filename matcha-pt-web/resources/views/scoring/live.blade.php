@@ -1503,6 +1503,18 @@
         };
     @endforeach
 
+    // Riwayat Urungkan Poin disimpan per tab: tanpa ini match selesai tidak bisa dikoreksi setelah halaman dimuat ulang
+    const undoStorageKey = st => `matcha_undo_${GAME_ID}_${st.matchKey}`;
+    const undoPositionOf = st => [st.gamesA, st.gamesB, st.idxA, st.idxB, st.isDeuce, st.advantage].join('|');
+    if (IS_HOST) {
+        Object.values(courtsState).forEach(st => {
+            try {
+                const saved = JSON.parse(sessionStorage.getItem(undoStorageKey(st)) || 'null');
+                if (saved && saved.position === undoPositionOf(st)) st.undoStack = saved.stack;
+            } catch (e) {}
+        });
+    }
+
     // OFFLINE QUEUE: Resume any pending offline saves immediately (Host only)
     if (IS_HOST) {
         setTimeout(() => {
@@ -2141,6 +2153,11 @@
     // ── Update Display UI ────────────────────────────────────────────────────
     function updateDisplay(cIdx) {
         let st = courtsState[cIdx];
+        if (IS_HOST) {
+            try {
+                sessionStorage.setItem(undoStorageKey(st), JSON.stringify({ position: undoPositionOf(st), stack: st.undoStack || [] }));
+            } catch (e) {}
+        }
         const dispA  = document.getElementById('scoreDisplayA_' + cIdx);
         const dispB  = document.getElementById('scoreDisplayB_' + cIdx);
         const subA   = document.getElementById('subScoreLabelA_' + cIdx);
