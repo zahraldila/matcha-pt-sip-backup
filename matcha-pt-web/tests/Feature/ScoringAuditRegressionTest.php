@@ -422,8 +422,12 @@ class ScoringAuditRegressionTest extends TestCase
         $giveKudos($member, [])->assertOk()->assertJson(['active' => true, 'count' => 1]);
         // Spectator (not host, not a session player) may give kudos to a session player
         $giveKudos($outsider, ['player_id' => $players[2]->player_id])->assertOk()->assertJson(['active' => true, 'count' => 2]);
+        $giveKudos($member, ['player_name' => 'Orang Asing QC'])->assertUnprocessable();
+        // Team rows carry no player ID: the name lists the session players of the team
+        $giveKudos($member, ['player_name' => 'P1 & P2'])->assertOk()->assertJson(['active' => true, 'count' => 1]);
 
-        $this->assertDatabaseCount('tb_kudos', 2);
+        $this->assertDatabaseCount('tb_kudos', 3);
+        $this->assertDatabaseHas('tb_kudos', ['giver_user_id' => $member->user_id, 'recipient_player_id' => null, 'recipient_name' => 'P1 & P2']);
         $this->assertDatabaseHas('tb_kudos', ['giver_user_id' => $member->user_id, 'recipient_player_id' => $players[2]->player_id, 'recipient_name' => 'P3']);
         $this->assertDatabaseHas('tb_kudos', ['giver_user_id' => $outsider->user_id, 'recipient_player_id' => $players[2]->player_id, 'recipient_name' => 'P3']);
     }

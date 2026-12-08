@@ -3259,7 +3259,10 @@ class ScoringController extends Controller
         $recipient = $request->filled('player_id')
             ? $session->players->firstWhere('player_id', $request->integer('player_id'))
             : $session->players->first(fn ($player) => ScoringService::cleanPlayerName($player->nama) === $requestedName);
-        if (! $recipient && $request->filled('player_id')) {
+        // Nama tanpa ID hanya sah untuk baris tim: harus memuat minimal dua pemain sesi (mis. "P1 & P2").
+        $sessionNames = $session->players->map(fn ($player) => ScoringService::cleanPlayerName($player->nama))->all();
+        $teamMemberNames = array_intersect(preg_split('/\s*[&\/\[\]]\s*/', $requestedName, -1, PREG_SPLIT_NO_EMPTY), $sessionNames);
+        if (! $recipient && ($request->filled('player_id') || count($teamMemberNames) < 2)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Pemain tidak terdaftar di sesi ini.',
