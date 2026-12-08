@@ -69,7 +69,7 @@
                             <i class="fa-solid fa-pen-to-square text-[#063B00]"></i> Edit Komunitas
                         </a>
                         <button type="button" onclick="openDeleteCommunityModal()" class="px-3.5 py-2 rounded-xl bg-rose-50 border border-rose-200 hover:bg-rose-100 text-rose-700 font-bold text-xs shadow-2xs transition-all inline-flex items-center gap-1.5 cursor-pointer">
-                            <i class="fa-solid fa-trash-can text-rose-600"></i> Hapus / Nonaktifkan
+                            <i class="fa-solid fa-trash-can text-rose-600"></i> Hapus Komunitas
                         </button>
                     @endif
                 @endauth
@@ -397,9 +397,9 @@
                 <i class="fa-solid fa-triangle-exclamation"></i>
             </div>
             <div class="space-y-1">
-                <h3 class="text-sm font-black text-slate-900">Hapus / Nonaktifkan Komunitas</h3>
+                <h3 class="text-sm font-black text-slate-900">Hapus Komunitas</h3>
                 <p class="text-xs text-slate-500 leading-relaxed">
-                    Apakah Anda yakin ingin menghapus atau menonaktifkan komunitas <strong class="text-slate-800 font-extrabold">{{ $community->nama_community }}</strong>? Jika komunitas memiliki anggota terdaftar, statusnya akan dinonaktifkan (Inactive) untuk menjaga keutuhan relasi pemain.
+                    Apakah Anda yakin ingin menghapus komunitas <strong class="text-slate-800 font-extrabold">{{ $community->nama_community }}</strong>? Komunitas akan dihapus permanen dan semua anggotanya dikeluarkan. Tindakan ini tidak bisa dibatalkan.
                 </p>
             </div>
         </div>
@@ -418,7 +418,7 @@
                 type="submit"
                 class="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs shadow-md shadow-rose-600/20 flex items-center gap-1.5 transition-all cursor-pointer hover:scale-[1.01]"
             >
-                <i class="fa-solid fa-trash-can text-xs"></i> Ya, Hapus / Nonaktifkan
+                <i class="fa-solid fa-trash-can text-xs"></i> Ya, Hapus Komunitas
             </button>
         </form>
     </div>
