@@ -563,6 +563,7 @@ class CommunityController extends Controller
             $community->delete();
 
             DB::commit();
+            $this->clearCommunityCaches();
 
             if ($request->expectsJson()) {
                 return response()->json([

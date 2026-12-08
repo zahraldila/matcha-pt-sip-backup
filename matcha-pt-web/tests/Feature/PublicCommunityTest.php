@@ -6,6 +6,7 @@ use App\Models\Community;
 use App\Models\Player;
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
@@ -442,10 +443,13 @@ class PublicCommunityTest extends TestCase
             'nama' => 'Regular Member',
         ]);
 
+        Cache::put('communities.all_active', 'stale', 60);
+
         $response = $this->actingAs($creator)->delete('/communities/'.$community->community_id);
 
         $response->assertRedirect(route('communities.index'));
         $response->assertSessionHas('success');
+        $this->assertFalse(Cache::has('communities.all_active'));
 
         // Komunitas sudah terhapus dari DB
         $this->assertDatabaseMissing('tb_community', [
