@@ -188,9 +188,11 @@ class PublicCommunityTest extends TestCase
     {
         $response999 = $this->get('/communities/999999');
         $response999->assertStatus(404);
+        $response999->assertDontSee('No query results');
 
         $response0 = $this->get('/communities/0');
         $response0->assertStatus(404);
+        $response0->assertSee('Komunitas tidak ditemukan.');
     }
 
     /**

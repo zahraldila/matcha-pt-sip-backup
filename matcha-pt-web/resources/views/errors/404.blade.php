@@ -38,7 +38,8 @@
             </h1>
 
             <p class="text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-                {{ !empty($exception) && $exception->getMessage() ? $exception->getMessage() : 'Link sesi mabar yang kamu tuju mungkin salah ketik, sudah kedaluwarsa, atau sesi telah dibatalkan oleh penyelenggara.' }}
+                {{-- Hanya pesan abort() aplikasi; pesan framework (nama model, path route) tidak ditampilkan --}}
+                {{ !empty($exception) && $exception->getMessage() && ! $exception->getPrevious() && ! str_starts_with($exception->getMessage(), 'The route ') ? $exception->getMessage() : 'Link sesi mabar yang kamu tuju mungkin salah ketik, sudah kedaluwarsa, atau sesi telah dibatalkan oleh penyelenggara.' }}
             </p>
         </div>
 

@@ -273,6 +273,7 @@ class PublicMabarSessionTest extends TestCase
         $response = $this->get('/games/999999');
 
         $response->assertStatus(404);
+        $response->assertDontSee('No query results');
     }
 
     /**
