@@ -1292,7 +1292,8 @@ class ScoringService
                             $gamesB = $shGamesB;
                         }
                     }
-                    $winnerSide = $isStopped ? null : ($gamesA > $gamesB ? 'A' : ($gamesB > $gamesA ? 'B' : ($scoreA > $scoreB ? 'A' : ($scoreB > $scoreA ? 'B' : null))));
+                    // sets_a/sets_b menyimpan pemenang resmi; walkover bisa dimenangkan tim yang skornya kalah atau 0-0
+                    $winnerSide = $isStopped ? null : ($setsA > $setsB ? 'A' : ($setsB > $setsA ? 'B' : ($gamesA > $gamesB ? 'A' : ($gamesB > $gamesA ? 'B' : ($scoreA > $scoreB ? 'A' : ($scoreB > $scoreA ? 'B' : null))))));
                     $ptsForA = $gamesA > 0 ? $gamesA : $scoreA;
                     $ptsForB = $gamesB > 0 ? $gamesB : $scoreB;
                 }
