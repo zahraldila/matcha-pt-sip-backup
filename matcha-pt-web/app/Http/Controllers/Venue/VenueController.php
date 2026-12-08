@@ -12,6 +12,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class VenueController extends Controller
 {
@@ -239,6 +240,11 @@ class VenueController extends Controller
             'existing_photos.*' => 'string',
             'new_photos' => 'nullable|array|max:12',
             'new_photos.*' => 'image|mimes:jpeg,png,jpg,webp|max:5120',
+        ], [
+            'new_photos.max' => 'Maksimal 12 foto per venue.',
+            'new_photos.*.image' => 'File harus berupa gambar.',
+            'new_photos.*.mimes' => 'Format foto harus JPG, JPEG, PNG, atau WEBP.',
+            'new_photos.*.max' => 'Ukuran foto maksimal 5 MB.',
         ]);
 
         $finalPhotos = [];
@@ -248,6 +254,12 @@ class VenueController extends Controller
             // Hanya foto yang memang sudah tersimpan; URL kiriman klien lain dibuang (cegah stored XSS / hotlink).
             $storedPhotos = array_filter(array_map('trim', explode(',', $venue->foto ?? '')));
             $finalPhotos = array_values(array_intersect(array_filter(array_map('trim', $request->input('existing_photos'))), $storedPhotos));
+        }
+
+        // Batas 12 berlaku untuk total galeri; venue lama yang sudah >12 tetap bisa menghapus foto.
+        $newPhotos = $request->file('new_photos', []);
+        if ($newPhotos && count($finalPhotos) + count($newPhotos) > 12) {
+            throw ValidationException::withMessages(['new_photos' => 'Maksimal 12 foto per venue.']);
         }
 
         // 2. Upload foto-foto baru

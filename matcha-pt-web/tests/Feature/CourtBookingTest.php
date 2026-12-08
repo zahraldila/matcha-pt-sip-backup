@@ -9,6 +9,7 @@ use App\Models\SessionModel;
 use App\Models\User;
 use App\Models\Venue;
 use App\Services\BookingService;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
@@ -242,6 +243,23 @@ class CourtBookingTest extends TestCase
         ])->assertRedirect();
 
         $this->assertSame('https://cdn.test/a.jpg', Venue::find($this->court->venue_id)->foto);
+    }
+
+    public function test_venue_photo_limit_counts_kept_and_new_photos(): void
+    {
+        $stored = array_map(fn ($i) => "https://cdn.test/{$i}.jpg", range(1, 11));
+        Venue::where('venue_id', $this->court->venue_id)->update(['foto' => implode(', ', $stored)]);
+
+        $this->actingAs($this->owner)->from("/venues/{$this->court->venue_id}")->followingRedirects()
+            ->post("/venues/{$this->court->venue_id}/photos", [
+                'existing_photos' => $stored,
+                'new_photos' => [
+                    UploadedFile::fake()->create('a.jpg', 10, 'image/jpeg'),
+                    UploadedFile::fake()->create('b.jpg', 10, 'image/jpeg'),
+                ],
+            ])->assertSee('Maksimal 12 foto per venue.');
+
+        $this->assertSame(implode(', ', $stored), Venue::find($this->court->venue_id)->foto);
     }
 
     public function test_access_is_scoped_to_owner_and_booker(): void
