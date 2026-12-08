@@ -1190,6 +1190,9 @@
                 countSpan.textContent = newCount > 0 ? newCount : '';
                 countSpan.className = `kudos-badge-count text-[9px] px-1.5 py-0.2 rounded-full ${newCount > 0 ? 'bg-slate-200 text-slate-700 font-bold' : 'hidden'}`;
             }
+            if (typeof showToast === 'function') {
+                showToast('Kudos untuk ' + (playerName || 'pemain') + ' dicabut.');
+            }
         } else {
             button.classList.add('bg-[#063B00]', 'text-white', 'border-[#063B00]', 'shadow-2xs');
             button.classList.remove('bg-slate-50', 'text-slate-700', 'border-slate-200');
