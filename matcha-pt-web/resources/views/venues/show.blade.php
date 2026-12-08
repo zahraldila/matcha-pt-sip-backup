@@ -445,8 +445,26 @@
             });
         }
 
+        // Sama dengan validasi server di VenueController::updatePhotos.
+        const MAX_VENUE_PHOTOS = 12;
+        const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+        const ALLOWED_PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+
         function handleNewFiles(files) {
-            const validFiles = files.filter(file => file.type.startsWith('image/'));
+            let validFiles = files.filter(file => ALLOWED_PHOTO_TYPES.includes(file.type) && file.size <= MAX_PHOTO_BYTES);
+            const messages = [];
+            if (validFiles.length < files.length) {
+                messages.push(`${files.length - validFiles.length} file dilewati: hanya JPG, PNG, atau WEBP maksimal 5 MB.`);
+            }
+
+            const existingCount = document.querySelectorAll('#existingPhotosGrid .existing-photo-item').length;
+            const freeSlots = Math.max(0, MAX_VENUE_PHOTOS - existingCount - newUploadedFiles.length);
+            if (validFiles.length > freeSlots) {
+                messages.push(`Maksimal ${MAX_VENUE_PHOTOS} foto per venue. ${validFiles.length - freeSlots} foto tidak ditambahkan.`);
+                validFiles = validFiles.slice(0, freeSlots);
+            }
+
+            if (messages.length) showToast(messages.join(' '), 'error');
             if (!validFiles.length) return;
 
             newUploadedFiles.push(...validFiles);
