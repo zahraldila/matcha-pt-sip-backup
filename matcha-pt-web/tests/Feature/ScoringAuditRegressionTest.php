@@ -340,6 +340,39 @@ class ScoringAuditRegressionTest extends TestCase
         $this->assertSame($matchups, array_values(array_unique($matchups)), 'Tiap tim bertemu lawan berbeda di ronde sisa.');
     }
 
+    public function test_host_walkover_from_live_console_completes_match_for_chosen_team(): void
+    {
+        [$session, $host] = $this->createSession(4, 1, 'Total 21 Points');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        $this->postPoints($host, $session, 'round_1', 1, 1, ['A'])->assertOk();
+
+        // Same batch shape the Walkover button sends: Team B wins although Team A leads 1-0
+        $this->actingAs($host)->postJson(route('scoring.update-score'), [
+            'game_id' => $session->session_id,
+            'round' => 'round_1',
+            'match_key' => 'round_1',
+            'court' => 1,
+            'action' => 'batch_events',
+            'client_id' => 'regression',
+            'client_seq' => 2,
+            'is_walkover' => true,
+            'events' => [['action' => 'walkover', 'team' => 'B', 'status' => 'completed', 'games_a' => 1, 'games_b' => 0, 'event_id' => uniqid('wo', true)]],
+        ])->assertOk();
+
+        $saved = Cache::get("scoring.game_{$session->session_id}")['round_1'];
+        $this->assertSame('completed', $saved['status']);
+        $this->assertSame('Team B', $saved['winner_team']);
+        $this->assertSame([1, 0], [(int) $saved['games_a'], (int) $saved['games_b']]);
+
+        $match = $this->scheduledRounds($session)[1]['matches'][0];
+        $ranked = collect($this->actingAs($host)->get(route('scoring.recap', $session->session_id))->assertOk()->viewData('rankedPlayers'));
+        foreach ([[$match['team_b'], 1], [$match['team_a'], 0]] as [$team, $wins]) {
+            foreach ($team as $player) {
+                $this->assertSame($wins, $ranked->firstWhere('name', $player['name'])['wins'] ?? null, "Wins {$player['name']}");
+            }
+        }
+    }
+
     public function test_score_polling_with_a_mismatched_round_does_not_copy_scores_into_another_match(): void
     {
         [$session, $host] = $this->createSession(8, 2, 'Total 21 Points');

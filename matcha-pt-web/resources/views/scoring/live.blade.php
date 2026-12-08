@@ -672,6 +672,10 @@
                    class="{{ ($isMCompleted || $isMStopped) ? 'hidden' : '' }} px-4 py-2.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-900 text-xs font-bold hover:bg-rose-100 shadow-2xs transition-colors flex items-center gap-1.5 justify-center cursor-pointer">
                     <i class="fa-solid fa-stop text-rose-600"></i> Akhiri Pertandingan
                 </button>
+                <button type="button" id="btnWalkover_{{ $mIdx }}" onclick="openWalkoverModal({{ $mIdx }})"
+                   class="{{ ($isMCompleted || $isMStopped) ? 'hidden' : '' }} px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold hover:bg-slate-100 shadow-2xs transition-colors flex items-center gap-1.5 justify-center cursor-pointer">
+                    <i class="fa-solid fa-flag text-slate-500"></i> Walkover
+                </button>
             </div>
             <div class="flex items-center gap-1.5 text-[11px] text-slate-400 pl-1 ml-auto">
                 <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
@@ -959,6 +963,25 @@
             </div>
         </div>
     </div>
+    <!-- Walkover Modal: Host memilih tim pemenang tanpa menunggu skor selesai -->
+    <div id="walkoverModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs" role="dialog" aria-modal="true" aria-labelledby="walkoverModalTitle">
+        <div class="w-full max-w-sm bg-white rounded-3xl shadow-2xl border border-slate-100 p-5 space-y-4">
+            <div>
+                <h3 id="walkoverModalTitle" class="text-base font-extrabold text-slate-900">Walkover <span id="walkoverCourtLabel"></span></h3>
+                <p class="text-xs text-slate-600 mt-1">Pilih tim yang dinyatakan menang. Skor saat ini tetap dicatat dan pertandingan dikunci.</p>
+            </div>
+            <div class="grid gap-2">
+                <button type="button" onclick="confirmWalkover('A')" class="px-4 py-3 rounded-xl border border-slate-300 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 text-left text-sm font-bold text-slate-900 cursor-pointer">
+                    Tim A menang: <span id="walkoverTeamAName" class="font-semibold text-slate-700"></span>
+                </button>
+                <button type="button" onclick="confirmWalkover('B')" class="px-4 py-3 rounded-xl border border-slate-300 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 text-left text-sm font-bold text-slate-900 cursor-pointer">
+                    Tim B menang: <span id="walkoverTeamBName" class="font-semibold text-slate-700"></span>
+                </button>
+            </div>
+            <button type="button" onclick="closeWalkoverModal()" class="w-full px-4 py-2.5 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer">Batal</button>
+        </div>
+    </div>
+
     <!-- End Match Modal (Dua Kondisi: Tetap di Sesi / Keluar Sesi Permanen) -->
     <div id="stopMatchModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-slate-900/60 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-150">
         <div class="relative w-full bg-white rounded-3xl shadow-2xl border border-slate-100 overflow-hidden flex flex-col my-auto transition-all" style="max-width: 580px; width: 100%; box-sizing: border-box; max-height: min(90vh, 850px);">
@@ -2172,6 +2195,7 @@
         const btnManual = document.getElementById('btnManualComplete_' + cIdx);
         const btnUndo = document.getElementById('btnUndoPoint_' + cIdx);
         if (btnUndo) btnUndo.classList.toggle('hidden', !!(st.isStopped || (st.matchDone && (IS_VIEWING_PAST_ROUND || !(st.undoStack || []).length))));
+        document.getElementById('btnWalkover_' + cIdx)?.classList.toggle('hidden', !!(st.isStopped || st.matchDone));
         const displays = getPointDisplays(cIdx);
         const courtLabel = st.courtName || ('Court ' + st.courtNum);
 
@@ -3720,6 +3744,55 @@
     let currentStoppingCourtIdx = null;
     let currentStoppingTarget = null; // { sessionId, matchId, matchKey, round, courtIdx, requestKey, operationId }
     let stopMatchInFlight = {}; // Track in-flight request keyed by ${sessionId}_${round}_${matchId}_${matchKey}
+
+    let walkoverCourtIdx = null;
+    function openWalkoverModal(cIdx) {
+        const st = courtsState[cIdx];
+        if (!IS_HOST || !st || st.matchDone || st.isStopped) {
+            showToast('Pertandingan ini sudah selesai atau dihentikan.');
+            return;
+        }
+        walkoverCourtIdx = cIdx;
+        const teamNames = team => (st.participants || []).filter(p => p.team === team).map(p => p.name).join(' & ') || team;
+        document.getElementById('walkoverCourtLabel').textContent = st.courtName || ('Court ' + st.courtNum);
+        document.getElementById('walkoverTeamAName').textContent = teamNames('Tim A');
+        document.getElementById('walkoverTeamBName').textContent = teamNames('Tim B');
+        document.getElementById('walkoverModal').classList.remove('hidden');
+    }
+
+    function closeWalkoverModal() {
+        document.getElementById('walkoverModal').classList.add('hidden');
+        walkoverCourtIdx = null;
+    }
+
+    function confirmWalkover(team) {
+        const cIdx = walkoverCourtIdx;
+        closeWalkoverModal();
+        const st = cIdx === null ? null : courtsState[cIdx];
+        if (!st || st.matchDone || st.isStopped) return;
+
+        // Undo setelah walkover kembali tepat ke skor sebelum walkover
+        st.undoStack = st.undoStack || [];
+        st.undoStack.push({ idxA: st.idxA, idxB: st.idxB, isDeuce: st.isDeuce, advantage: st.advantage, gamesA: st.gamesA, gamesB: st.gamesB });
+
+        const setWon = team === 'A' ? 'Team A' : 'Team B';
+        const tClick = performance.now();
+        st.lastLocalActionTime = Date.now();
+        st.localVersion = (st.localVersion || 0) + 1;
+        st.clientSeq = (st.clientSeq || 0) + 1;
+        st.matchDone = true;
+        st.completionSavePending = true;
+        st.completionSaveSucceeded = false;
+        st.winnerTeam = setWon;
+        st.setsA = team === 'A' ? 1 : 0;
+        st.setsB = team === 'B' ? 1 : 0;
+        updateDisplay(cIdx);
+        syncRoundCompletionStatus();
+
+        const eventId = 'evt_walkover_' + CLIENT_ID + '_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
+        queueScoreSave(cIdx, 'completed', st.clientSeq, tClick, eventId, 'walkover', team, st.serverVersion || 0);
+        showToast(`Walkover: Tim ${team} menang di ${st.courtName || ('Court ' + st.courtNum)}.`);
+    }
 
     function openStopMatchModal(cIdx) {
         if (!IS_HOST) return;
