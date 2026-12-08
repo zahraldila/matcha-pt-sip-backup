@@ -4,7 +4,10 @@
 <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
 
     <!-- Flash Messages -->
-    @include('bookings.partials.flash')
+    {{-- Error 'jam' sudah ditampilkan di widget booking. --}}
+    @unless($errors->has('jam'))
+        @include('bookings.partials.flash')
+    @endunless
 
     <div class="border-b border-slate-200 pb-4">
         <a href="{{ route('venues.index') }}" class="text-xs text-slate-500 hover:text-slate-800 inline-flex items-center gap-1.5 mb-2 transition-colors">
