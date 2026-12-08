@@ -319,6 +319,8 @@ class CourtBookingTest extends TestCase
         $this->assertSame(200000, (int) Booking::sole()->total_harga);
 
         $this->actingAs($this->owner)->post("/owner/venues/{$venueId}/jam", ['jam_buka' => 10, 'jam_tutup' => 9])->assertSessionHasErrors('jam_tutup');
+        $this->post("/owner/venues/{$venueId}/jam", ['jam_buka' => 9, 'jam_tutup' => 21])->assertSessionHas('success');
+        $this->assertSame('Setiap Hari (Senin - Minggu)', Venue::find($venueId)->hari_buka, 'Tanpa hari_buka, hari buka lama tetap.');
 
         $otherOwner = User::create(['nama' => 'Lain', 'email' => 'lain@t.id', 'role' => 'venue_owner']);
         $this->actingAs($otherOwner)->post("/owner/courts/{$this->court->court_id}/harga", ['harga_per_jam' => 1])->assertNotFound();

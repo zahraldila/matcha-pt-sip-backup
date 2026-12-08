@@ -132,7 +132,7 @@ class OwnerBookingController extends Controller
         // Format ini dibaca BookingService::operatingHours(); tutup 24 disimpan sebagai 00.
         $venue->update([
             'jam_operasional' => sprintf('%02d:00 - %02d:00 WIB', $data['jam_buka'], $data['jam_tutup'] % 24),
-            'hari_buka' => $data['hari_buka'] ? strip_tags($data['hari_buka']) : $venue->hari_buka,
+            'hari_buka' => ! empty($data['hari_buka']) ? strip_tags($data['hari_buka']) : $venue->hari_buka,
         ]);
 
         return back()->with('success', 'Jam operasional berhasil diperbarui.');
