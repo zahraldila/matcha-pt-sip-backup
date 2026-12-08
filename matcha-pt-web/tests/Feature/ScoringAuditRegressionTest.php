@@ -306,6 +306,40 @@ class ScoringAuditRegressionTest extends TestCase
         }
     }
 
+    public function test_team_americano_keeps_rotating_opponents_after_pair_changes_and_round_advances(): void
+    {
+        [$session, $host, $players] = $this->createSession(8, 2, 'Total 21 Points', 'Team Americano');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        $this->postPoints($host, $session, 'round_1', 1, 2, ['A'])->assertOk();
+        $roundOne = $this->scheduledRounds($session)[1];
+
+        $swap = ['action' => 'swap', 'player_a' => $players[1]->player_id, 'player_b' => $players[2]->player_id];
+        $this->actingAs($host)->post(route('games.team-pairs', $session->session_id), $swap)->assertSessionHas('success');
+        $this->actingAs($host)->get(route('games.drawing', $session->session_id))->assertOk();
+        $this->actingAs($host)->post(route('games.team-pairs', $session->session_id), ['action' => 'shuffle'])->assertSessionHas('success');
+        $this->actingAs($host)->get(route('games.drawing', $session->session_id))->assertOk();
+        $this->completeRoundAndAdvance($session, $host, 1);
+        $this->actingAs($host)->get(route('games.drawing', $session->session_id))->assertOk();
+        $this->postPoints($host, $session, 'round_2', 1, 2, ['A'])->assertOk();
+        $this->completeRoundAndAdvance($session, $host, 2);
+        $this->actingAs($host)->get(route('games.drawing', $session->session_id))->assertOk();
+
+        $rounds = $this->scheduledRounds($session);
+        $this->assertSame($roundOne['matches'], $rounds[1]['matches'], 'Ronde yang sudah mulai tidak berubah.');
+        $laterRounds = array_slice($rounds, 1, null, true);
+        $this->assertCount(2, $laterRounds);
+        $matchups = [];
+        foreach ($laterRounds as $roundNumber => $round) {
+            $this->assertCount(2, $round['matches'], "Ronde {$roundNumber} memainkan semua tim.");
+            foreach ($round['matches'] as $match) {
+                $sides = [implode('-', $this->teamIds($match['team_a'])), implode('-', $this->teamIds($match['team_b']))];
+                sort($sides);
+                $matchups[] = implode(' vs ', $sides);
+            }
+        }
+        $this->assertSame($matchups, array_values(array_unique($matchups)), 'Tiap tim bertemu lawan berbeda di ronde sisa.');
+    }
+
     public function test_host_arranges_the_lineup_of_the_unstarted_round_of_a_free_draw(): void
     {
         [$session, $host, $players] = $this->createSession(5, 1, 'Total 21 Points', 'Undian Bebas');

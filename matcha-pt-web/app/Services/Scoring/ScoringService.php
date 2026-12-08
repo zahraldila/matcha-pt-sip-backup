@@ -2856,14 +2856,32 @@ class ScoringService
                     ->filter(fn ($pair) => $pair->every(fn ($p) => ! in_array((int) $p->player_id, $allExcludedIds, true)))
                     ->flatten(1)
                     ->values();
-                $teamRounds = ($remainingRoundCount > 0 && $completePairPlayers->count() >= 4)
+                $baseTeamRounds = ($remainingRoundCount > 0 && $completePairPlayers->count() >= 4)
                     ? array_values((new TeamAmericanoService)->generateTeamRounds(
                         $completePairPlayers->toArray(),
                         $courtCount,
-                        $reshuffle ? random_int(1000, 999999) : null,
-                        $remainingRoundCount
+                        $reshuffle ? random_int(1000, 999999) : null
                     )['rounds'] ?? [])
                     : [];
+                // Jadwal ini dibangun ulang tiap ronde maju dan selalu mulai dari putaran round-robin pertama,
+                // jadi pilih putaran yang matchup-nya paling jarang dimainkan agar lawan tetap bergilir.
+                $teamKey = fn (array $team) => collect($team['players'] ?? $team)->map(fn ($p) => (int) ($p['id'] ?? $p['player_id'] ?? 0))->sort()->implode('-');
+                $matchupKey = function (array $match) use ($teamKey): string {
+                    $sides = [$teamKey((array) ($match['team_a'] ?? [])), $teamKey((array) ($match['team_b'] ?? []))];
+                    sort($sides);
+
+                    return implode('|', $sides);
+                };
+                $playedMatchups = collect($updatedRounds)->flatMap(fn ($round) => array_map($matchupKey, $round['matches'] ?? []))->countBy()->all();
+                $teamRounds = [];
+                for ($i = 0; $i < $remainingRoundCount && $baseTeamRounds !== []; $i++) {
+                    $repeatCounts = array_map(fn ($round) => array_sum(array_map(fn ($m) => $playedMatchups[$matchupKey($m)] ?? 0, $round['matches'] ?? [])), $baseTeamRounds);
+                    $pickedRound = $baseTeamRounds[array_search(min($repeatCounts), $repeatCounts, true)];
+                    $teamRounds[] = $pickedRound;
+                    foreach ($pickedRound['matches'] ?? [] as $m) {
+                        $playedMatchups[$matchupKey($m)] = ($playedMatchups[$matchupKey($m)] ?? 0) + 1;
+                    }
+                }
                 $toPlayerList = fn (array $team) => array_map(fn ($p) => ['id' => (int) $p['id'], 'name' => $p['name']], $team['players'] ?? []);
                 $activePlayerNames = $activePlayers->pluck('nama')->toArray();
 
