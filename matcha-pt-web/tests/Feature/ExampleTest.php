@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
@@ -37,6 +38,8 @@ class ExampleTest extends TestCase
                 $table->string('nama_venue')->default('Venue Test');
                 $table->string('alamat')->nullable();
                 $table->string('foto')->nullable();
+                $table->string('kota')->nullable();
+                $table->string('jam_operasional')->nullable();
                 $table->timestamps();
             });
         }
@@ -75,8 +78,11 @@ class ExampleTest extends TestCase
             });
         }
 
+        DB::table('tb_venue')->insert(['nama_venue' => 'Arena Malam', 'jam_operasional' => '07:00 - 23:00 WIB']);
+
         $response = $this->get('/');
 
         $response->assertStatus(200);
+        $response->assertSee('07:00 - 23:00 WIB');
     }
 }

@@ -154,7 +154,7 @@ class DashboardController extends Controller
                 'city' => $city,
                 'pic_name' => $v->owner->nama ?? 'PIC Venue',
                 'pic_phone' => $v->owner->no_hp ?? '-',
-                'operating_hours' => '07:00 - 22:00',
+                'operating_hours' => $v->jam_operasional ?: '07:00 - 22:00',
                 'image' => $v->main_photo,
                 'courts' => $v->courts,
             ];
