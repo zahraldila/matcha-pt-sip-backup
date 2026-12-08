@@ -6,6 +6,7 @@
     <!-- Hero Section: Clean Frosted Glass Sport Hub -->
     <div class="py-12 sm:py-16 relative z-20" style="position: relative; z-index: 20;">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+            @include('bookings.partials.flash')
             
             <div class="max-w-3xl space-y-3">
                 <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#A8E63A]/20 border border-[#063B00]/25 text-[#050608] text-xs font-semibold shadow-xs">

@@ -219,6 +219,31 @@ class CourtBookingTest extends TestCase
         $this->book($this->player, [12])->assertSessionHasErrors('jam');
     }
 
+    public function test_schedule_reports_blocked_and_past_slot_status(): void
+    {
+        $this->travelTo(today()->setTime(10, 30));
+        $today = today()->toDateString();
+        $this->actingAs($this->owner)->post('/owner/bookings', [
+            'court_id' => $this->court->court_id, 'tanggal' => $today, 'jam' => [15], 'tipe' => 'blokir',
+        ])->assertSessionHasNoErrors();
+
+        $slots = collect($this->getJson("/courts/{$this->court->court_id}/jadwal?tanggal={$today}")->json('slots'))->keyBy('jam');
+        $this->assertSame('lewat', $slots[9]['status']);
+        $this->assertSame('blokir', $slots[15]['status']);
+        $this->assertSame('tersedia', $slots[16]['status']);
+    }
+
+    public function test_venue_photo_update_keeps_only_already_stored_photos(): void
+    {
+        Venue::where('venue_id', $this->court->venue_id)->update(['foto' => 'https://cdn.test/a.jpg']);
+
+        $this->actingAs($this->owner)->post("/venues/{$this->court->venue_id}/photos", [
+            'existing_photos' => ['https://cdn.test/a.jpg', "x');document.title='pwn';//"],
+        ])->assertRedirect();
+
+        $this->assertSame('https://cdn.test/a.jpg', Venue::find($this->court->venue_id)->foto);
+    }
+
     public function test_access_is_scoped_to_owner_and_booker(): void
     {
         $this->book($this->player, [8]);

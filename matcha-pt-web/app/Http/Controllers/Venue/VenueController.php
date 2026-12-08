@@ -245,7 +245,9 @@ class VenueController extends Controller
 
         // 1. Simpan foto lama yang tidak dihapus
         if ($request->has('existing_photos') && is_array($request->input('existing_photos'))) {
-            $finalPhotos = array_values(array_filter(array_map('trim', $request->input('existing_photos'))));
+            // Hanya foto yang memang sudah tersimpan; URL kiriman klien lain dibuang (cegah stored XSS / hotlink).
+            $storedPhotos = array_filter(array_map('trim', explode(',', $venue->foto ?? '')));
+            $finalPhotos = array_values(array_intersect(array_filter(array_map('trim', $request->input('existing_photos'))), $storedPhotos));
         }
 
         // 2. Upload foto-foto baru

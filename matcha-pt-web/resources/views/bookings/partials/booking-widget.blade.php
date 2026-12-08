@@ -38,7 +38,7 @@
         <div class="flex items-center gap-4 text-[11px] text-slate-600">
             <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-[#B9E86F] border border-[#063B00]"></span>Tersedia</span>
             <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-[#063B00]"></span>Dipilih</span>
-            <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-slate-300"></span>Terisi</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-slate-300"></span>Terisi / Diblokir / Lewat</span>
         </div>
 
         <div data-grid class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-2 min-h-[56px]">
@@ -102,7 +102,7 @@ window.MatchaSlotPicker = function (root) {
                     ? 'bg-[#063B00] border-[#063B00] text-white shadow-sm'
                     : free ? 'bg-[#B9E86F] border-[#063B00] text-[#050608] hover:brightness-95 cursor-pointer'
                            : 'bg-slate-200 border-slate-200 text-slate-400 cursor-not-allowed');
-                b.innerHTML = `<span class="block text-xs font-black">${s.label}</span><span class="block text-[10px] font-semibold">${on ? 'Dipilih' : free ? 'Tersedia' : (s.milik_saya ? 'Booking Kamu' : 'Terisi')}</span>`;
+                b.innerHTML = `<span class="block text-xs font-black">${s.label}</span><span class="block text-[10px] font-semibold">${on ? 'Dipilih' : free ? 'Tersedia' : (s.milik_saya ? 'Booking Kamu' : ({ lewat: 'Lewat', blokir: 'Diblokir' }[s.status] || 'Terisi'))}</span>`;
                 b.onclick = () => { on ? selected.delete(s.jam) : selected.add(s.jam); render(); };
                 grid.appendChild(b);
             });

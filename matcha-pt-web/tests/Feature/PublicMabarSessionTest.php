@@ -552,6 +552,35 @@ class PublicMabarSessionTest extends TestCase
             ->assertSee('Hapus Jadwal Mabar');
     }
 
+    public function test_host_cancels_session_from_show_page_and_sees_flash(): void
+    {
+        $session = $this->createValidSession();
+        $host = User::findOrFail($session->host_user_id);
+
+        $this->actingAs($host)->get('/games/'.$session->session_id)->assertSee('Batalkan Sesi');
+
+        $this->followingRedirects()
+            ->post('/games/'.$session->session_id.'/cancel')
+            ->assertSee('Sesi mabar berhasil dibatalkan')
+            ->assertSee('Dibatalkan')
+            ->assertDontSee('Batalkan Sesi');
+        $this->assertSame('Cancelled', $session->fresh()->status_session);
+
+        $this->get('/games')->assertDontSee('Gabung Slot');
+        $this->post('/games/'.$session->session_id.'/join', ['guest_name' => 'Tamu'])->assertSessionHas('error');
+        $this->assertSame(0, DB::table('tb_session_player')->where('session_id', $session->session_id)->count());
+    }
+
+    public function test_game_card_escapes_session_title_inside_onclick(): void
+    {
+        $this->createValidSession("x');document.title='pwn';//");
+
+        $this->get('/games')
+            ->assertOk()
+            ->assertDontSee("x');document.title", false)
+            ->assertSee('x\u0027);document.title', false);
+    }
+
     public function test_store_schedule_allows_first_to_with_flexible_player_counts(): void
     {
         $host = User::create([

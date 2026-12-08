@@ -2,6 +2,7 @@
 
 @section('content')
 <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+    @include('bookings.partials.flash')
     <!-- Header -->
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
@@ -219,7 +220,7 @@
                     <div class="space-y-2 pt-2">
                         @if(!empty($isHost) && (!Auth::check() || Auth::user()->role !== 'admin'))
                             {{-- TAMPILAN KHUSUS HOST (NON-ADMIN) --}}
-                            @if(empty($isJoinedByMe) && !$isFull && empty($hasDrawingStarted) && empty($isFinished))
+                            @if(empty($isJoinedByMe) && !$isFull && empty($hasDrawingStarted) && empty($isFinished) && $game['status'] !== 'Dibatalkan')
                                 <button type="button" onclick="showJoinModal('{{ $game['id'] }}', '{{ addslashes($game['title']) }}')" class="w-full text-center py-2.5 rounded-xl bg-[#EBF8D8] hover:bg-[#A8E63A]/30 text-[#063B00] border border-[#063B00]/30 font-bold text-xs shadow-xs transition-all hover:scale-[1.01] flex items-center justify-center gap-1.5 cursor-pointer">
                                     <i class="fa-solid fa-user-plus text-[#063B00]"></i> Ikut Serta Bermain (+ Add Yourself)
                                 </button>
@@ -250,9 +251,18 @@
                                 @endif
                             @endif
 
+                            @if(empty($isFinished) && $game['status'] !== 'Dibatalkan')
+                                <form method="POST" action="{{ route('games.cancel', $game['id']) }}" onsubmit="return confirm('Batalkan sesi mabar ini? Riwayat data dan peserta tetap tersimpan.')">
+                                    @csrf
+                                    <button type="submit" class="w-full text-center py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer mt-2">
+                                        <i class="fa-solid fa-ban text-rose-600"></i> Batalkan Sesi
+                                    </button>
+                                </form>
+                            @endif
+
                         @else
                             {{-- TAMPILAN PESERTA & VENUE OWNER (NON-HOST) / ADMIN --}}
-                            @if(empty($isJoinedByMe) && !$isFull && empty($hasDrawingStarted) && empty($isFinished) && (Auth::guest() || (Auth::user()->role !== 'venue_owner' && Auth::user()->role !== 'admin')))
+                            @if(empty($isJoinedByMe) && !$isFull && empty($hasDrawingStarted) && empty($isFinished) && $game['status'] !== 'Dibatalkan' && (Auth::guest() || (Auth::user()->role !== 'venue_owner' && Auth::user()->role !== 'admin')))
                                 <button type="button" onclick="showJoinModal('{{ $game['id'] }}', '{{ addslashes($game['title']) }}')" class="w-full text-center py-2.5 rounded-xl bg-[#063B00] hover:bg-[#042a00] text-white font-bold text-xs shadow-xs transition-all hover:scale-[1.01] flex items-center justify-center gap-1.5 cursor-pointer">
                                     <i class="fa-solid fa-user-plus text-[#A8E63A]"></i> Gabung Sesi Mabar
                                 </button>

@@ -66,9 +66,7 @@ class DashboardController extends Controller
             $quota = (int) ($s->jumlah_pemain ?? 6);
             $slotLeft = max(0, $quota - $joinedCount);
             $isFinished = in_array(strtolower(trim((string) $s->status_session)), ['finished', 'completed'], true);
-            $status = $isFinished
-                ? 'Selesai Mabar'
-                : ($slotLeft === 0 ? 'Ready for Drawing' : "Open ({$slotLeft} Slot Left)");
+            $status = GameController::resolveSessionStatus($s, $slotLeft);
             $isJoinedByMe = $s->players->contains(function ($p) use ($userId, $userEmail, $userName) {
                 if ($userId && $p->user_id && $p->user_id == $userId) {
                     return true;

@@ -27,6 +27,7 @@ class BookingController extends Controller
                 'jam' => $s['jam'],
                 'label' => $s['label'],
                 'tersedia' => $s['status'] === 'tersedia',
+                'status' => $s['status'], // tersedia|terisi|blokir|lewat, untuk label slot di UI
                 // Owner yang memindah booking di venue-nya boleh memilih ulang slot booking itu sendiri.
                 'milik_saya' => $s['booking'] && Auth::check() && ($s['booking']->user_id == Auth::id()
                     || ($s['booking']->booking_id == $request->query('booking') && $court->venue?->owner_user_id == Auth::id())),

@@ -52,6 +52,10 @@ class GameController extends Controller
             return 'Selesai Mabar';
         }
 
+        if ($status === 'cancelled') {
+            return 'Dibatalkan';
+        }
+
         // Jika kuota pemain masih tersisa, sesi harus berstatus Open agar pemain lain dapat mendaftar
         if ($slotLeft > 0) {
             return "Open ({$slotLeft} Slot Left)";
@@ -1155,8 +1159,10 @@ class GameController extends Controller
         $slotLeft = max(0, $quota - $currentJoined);
 
         // Tutup pendaftaran jika sesi sudah selesai atau pertandingan sudah berlangsung dan kuota sudah penuh
-        if (in_array($statusLower, ['completed', 'finished']) || ($slotLeft === 0 && in_array($statusLower, ['in progress', 'in_progress']))) {
-            $statusMsg = 'Pendaftaran ditutup: Sesi mabar ini sudah berlangsung atau telah selesai.';
+        if (in_array($statusLower, ['completed', 'finished', 'cancelled']) || ($slotLeft === 0 && in_array($statusLower, ['in progress', 'in_progress']))) {
+            $statusMsg = $statusLower === 'cancelled'
+                ? 'Pendaftaran ditutup: Sesi mabar ini telah dibatalkan oleh Host.'
+                : 'Pendaftaran ditutup: Sesi mabar ini sudah berlangsung atau telah selesai.';
             if ($request->wantsJson() || $request->ajax()) {
                 return response()->json([
                     'success' => false,
@@ -2184,6 +2190,7 @@ class GameController extends Controller
 
         $session->status_session = 'Cancelled';
         $session->save();
+        SessionModel::flushListCache();
 
         return redirect()->route('games.show', $session->session_id)
             ->with('success', 'Sesi mabar berhasil dibatalkan. Riwayat data dan peserta tetap tersimpan dengan aman.');

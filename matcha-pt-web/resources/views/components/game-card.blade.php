@@ -158,13 +158,13 @@
                     <i class="fa-solid fa-circle-check text-[11px] text-[#A8E63A]"></i> Sesi Saya
                 </a>
             </div>
-        @elseif($isFull)
+        @elseif($isFull || $game['status'] === 'Dibatalkan')
             <div class="grid grid-cols-2 gap-2">
                 <a href="{{ route('games.show', $game['id']) }}" class="text-center py-2 px-3 rounded-xl bg-white/80 hover:bg-white text-slate-700 text-xs font-semibold transition-all border border-slate-200/60 shadow-xs">
                     Detail
                 </a>
                 <button type="button" disabled class="text-center py-2 px-3 rounded-xl bg-slate-100 text-slate-400 text-xs font-bold border border-slate-200/60 cursor-not-allowed">
-                    Slot Penuh
+                    {{ $game['status'] === 'Dibatalkan' ? 'Dibatalkan' : 'Slot Penuh' }}
                 </button>
             </div>
         @else
@@ -172,7 +172,7 @@
                 <a href="{{ route('games.show', $game['id']) }}" class="text-center py-2 px-3 rounded-xl bg-white/80 hover:bg-white text-slate-700 text-xs font-semibold transition-all border border-slate-200/60 shadow-xs">
                     Detail
                 </a>
-                <button onclick="showJoinModal('{{ $game['id'] }}', '{{ $game['title'] }}')" class="text-center py-2 px-3 rounded-xl bg-[#063B00] hover:bg-[#042a00] text-white text-xs font-bold shadow-xs transition-all hover:scale-[1.01] cursor-pointer">
+                <button onclick="showJoinModal('{{ $game['id'] }}', @js($game['title']))" class="text-center py-2 px-3 rounded-xl bg-[#063B00] hover:bg-[#042a00] text-white text-xs font-bold shadow-xs transition-all hover:scale-[1.01] cursor-pointer">
                     Gabung Slot
                 </button>
             </div>
