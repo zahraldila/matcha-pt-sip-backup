@@ -423,19 +423,23 @@ class PublicCommunityTest extends TestCase
         ]);
         $dir = public_path('uploads/community-logos');
         File::ensureDirectoryExists($dir);
-        File::put("{$dir}/logo_qc_own.png", 'x');
-        File::put("{$dir}/logo_qc_shared.png", 'x');
+        File::put("{$dir}/logo_qcOwn_1.png", 'x');
+        File::put("{$dir}/logo_qcShared_1.png", 'x');
 
-        $own = $this->createCommunity(['created_by' => $creator->user_id, 'logo' => asset('uploads/community-logos/logo_qc_own.png')]);
-        $shared = $this->createCommunity(['created_by' => $creator->user_id, 'logo' => asset('uploads/community-logos/logo_qc_shared.png')]);
-        $this->createCommunity(['logo' => asset('uploads/community-logos/logo_qc_shared.png')]);
+        $own = $this->createCommunity(['created_by' => $creator->user_id, 'logo' => asset('uploads/community-logos/logo_qcOwn_1.png')]);
+        $shared = $this->createCommunity(['created_by' => $creator->user_id, 'logo' => asset('uploads/community-logos/logo_qcShared_1.png')]);
+        $this->createCommunity(['logo' => asset('uploads/community-logos/logo_qcShared_1.png')]);
+        File::put("{$dir}/keep.png", 'x');
+        $crafted = $this->createCommunity(['created_by' => $creator->user_id, 'logo' => 'https://evil.test/uploads/community-logos/keep.png']);
 
         $this->actingAs($creator)->delete('/communities/'.$own->community_id)->assertRedirect(route('communities.index'));
         $this->delete('/communities/'.$shared->community_id)->assertRedirect(route('communities.index'));
+        $this->delete('/communities/'.$crafted->community_id)->assertRedirect(route('communities.index'));
 
-        $this->assertFileDoesNotExist("{$dir}/logo_qc_own.png");
-        $this->assertFileExists("{$dir}/logo_qc_shared.png");
-        File::delete("{$dir}/logo_qc_shared.png");
+        $this->assertFileDoesNotExist("{$dir}/logo_qcOwn_1.png");
+        $this->assertFileExists("{$dir}/logo_qcShared_1.png");
+        $this->assertFileExists("{$dir}/keep.png");
+        File::delete(["{$dir}/logo_qcShared_1.png", "{$dir}/keep.png"]);
     }
 
     public function test_creator_can_delete_community_and_members_are_detached(): void

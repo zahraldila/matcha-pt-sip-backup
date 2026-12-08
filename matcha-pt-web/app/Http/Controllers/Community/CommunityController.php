@@ -636,7 +636,10 @@ class CommunityController extends Controller
         $fileName = basename((string) parse_url($logo, PHP_URL_PATH));
         $isOwnStorage = str_contains($logo, 'uploads/community-logos/') || str_contains($logo, '/storage/v1/object/public/');
 
-        if ($fileName === '' || ! $isOwnStorage) {
+        // Hanya nama file buatan SupabaseStorageService::uploadLogo(); logo_url bisa diisi bebas oleh user.
+        $isGeneratedName = preg_match('/^logo_[A-Za-z0-9]+_\d+\.(jpe?g|png|webp)$/', $fileName) === 1;
+
+        if (! $isGeneratedName || ! $isOwnStorage) {
             return;
         }
 
