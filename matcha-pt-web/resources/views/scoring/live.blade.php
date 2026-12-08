@@ -753,7 +753,6 @@
                     @csrf
                     <input type="hidden" name="game_id"         value="{{ $game['id'] }}">
                     <input type="hidden" name="round"           value="{{ $activeRound }}">
-                    <input type="hidden" name="scoring_system"  value="{{ $scoringSystem['label'] }}">
                     <input type="hidden" name="match_key"       id="globalFinishMatchKey" value="">
                     <input type="hidden" name="status"          id="globalFinishStatus" value="">
                     <input type="hidden" name="is_stopped"      id="globalFinishIsStopped" value="0">
@@ -1398,13 +1397,9 @@
         renderLiveRoundBench();
     }
     
-    // OFFLINE QUEUE: Persist CLIENT_ID to prevent client_seq reset on refresh
-    const lsClientIdKey  = `matcha_client_id_${GAME_ID}`;
-    let CLIENT_ID        = localStorage.getItem(lsClientIdKey);
-    if (!CLIENT_ID) {
-        CLIENT_ID = 'cli_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now();
-        try { localStorage.setItem(lsClientIdKey, CLIENT_ID); } catch(e) {}
-    }
+    // CLIENT_ID unik per tab/muat halaman: ID bersama di localStorage membuat server menolak poin tab host lain
+    // sebagai "stale" (client_seq per-client). ID baru tiap muat ulang aman karena server belum punya seq untuknya.
+    const CLIENT_ID = 'cli_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now();
     
     const SUPABASE_URL   = '{{ config('services.supabase.url') }}';
     const SUPABASE_KEY   = '{{ config('services.supabase.public_key') }}';
@@ -2815,10 +2810,23 @@
 
         // 1. HOST SPECIFIC LOGIC (Master Scorer Protection):
         if (IS_HOST) {
+            const hasPendingLocalActions = (
+                (st.saveQueue && st.saveQueue.length > 0) ||
+                (st.inFlightQueue && st.inFlightQueue.length > 0) ||
+                (st.pendingSaves || 0) > 0 ||
+                (st.lastLocalActionTime && (Date.now() - st.lastLocalActionTime < 1500))
+            );
+            // Host idle + snapshot server terbaru berbeda dari layar = ada poin dari tab/perangkat host lain yang sudah di-merge server.
+            const idleServerDiffers = !hasPendingLocalActions && incomingVer > 0 && incomingVer >= (st.serverVersion || 0)
+                && (Number(payload.games_a ?? payload.score_a ?? 0) !== Number(st.gamesA || 0)
+                    || Number(payload.games_b ?? payload.score_b ?? 0) !== Number(st.gamesB || 0)
+                    || Number(payload.idx_a ?? 0) !== Number(st.idxA || 0)
+                    || Number(payload.idx_b ?? 0) !== Number(st.idxB || 0));
+
             // Jika payload berasal dari perangkat Host ini sendiri atau versinya <= versi aksi lokal Host:
-            // Cukup update serverVersion di background. DILARANG memanggil applyServerScore agar poin tidak rollback!
+            // Cukup update serverVersion di background. DILARANG memanggil applyServerScore selama ada aksi lokal agar poin tidak rollback!
             if (incomingVer <= effectiveLocalVer || (payload.client_id && payload.client_id === CLIENT_ID)) {
-                if (stopDetailsChanged) {
+                if (stopDetailsChanged || idleServerDiffers) {
                     applyServerScore(cIdx, payload, incomingVer);
                 }
                 if (incomingVer > (st.serverVersion || 0)) {
@@ -2844,13 +2852,6 @@
                 console.log(`[${sourceName}] Host Score Shield: Incoming games (${incomingGamesA}-${incomingGamesB}) < local (${localGamesA}-${localGamesB}). Preserving Host state.`);
                 return;
             }
-
-            const hasPendingLocalActions = (
-                (st.saveQueue && st.saveQueue.length > 0) ||
-                (st.inFlightQueue && st.inFlightQueue.length > 0) ||
-                (st.pendingSaves || 0) > 0 ||
-                (st.lastLocalActionTime && (Date.now() - st.lastLocalActionTime < 1500))
-            );
 
             if (hasPendingLocalActions) {
                 console.log(`[${sourceName}] Host Active Queue Shield: Server version updated (${effectiveLocalVer} -> ${incomingVer}) in background.`);

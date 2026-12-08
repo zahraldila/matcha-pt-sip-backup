@@ -2621,8 +2621,8 @@ class ScoringController extends Controller
         }
 
         $game = $this->getGameData($gameId);
-        $scoringSystemName = $request->input('scoring_system', $game['scoring_system'] ?? 'Total of 3');
-        $system = ScoringService::detectScoringSystem($scoringSystemName);
+        // Selalu pakai sistem skor tersimpan di sesi; nilai dari klien (mis. label "Total 16 Poin") salah terdeteksi.
+        $system = ScoringService::detectScoringSystem($game['scoring_system'] ?? 'Total of 3');
 
         $allRoundKeys = array_keys($game['drawing'] ?? []);
         $lastRoundKey = ! empty($allRoundKeys) ? end($allRoundKeys) : $round;

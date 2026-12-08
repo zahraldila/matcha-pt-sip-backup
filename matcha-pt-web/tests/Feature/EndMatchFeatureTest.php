@@ -2368,6 +2368,34 @@ class EndMatchFeatureTest extends TestCase
         $this->assertEquals('finished', $cachedScores['_meta']['status']);
     }
 
+    public function test_finish_uses_stored_scoring_system_not_client_value()
+    {
+        $env = $this->createIsolatedEnvironment(1, 'Americano', 'Total 16 Points');
+        $session = $env['session'];
+        $scheduleKey = "drawing.schedule_{$session->session_id}";
+        $schedule = Cache::get($scheduleKey);
+        $schedule['round_4'] = $schedule['round_3'];
+        Cache::put($scheduleKey, $schedule, 3600);
+
+        $done = ['games_a' => 9, 'games_b' => 7, 'score_a' => 9, 'score_b' => 7, 'status' => 'completed'];
+        Cache::put("scoring.game_{$session->session_id}", ['round_1' => $done, 'round_2' => $done, 'round_3' => $done, 'round_4' => $done], 3600);
+
+        // Form lama mengirim label "Total 16 Poin" yang terbaca total_of (maks 3 ronde) sehingga ronde 4 ditolak.
+        $this->actingAs($env['host'])->post(route('scoring.finish'), [
+            'game_id' => $session->session_id,
+            'round' => 'round_4',
+            'match_key' => 'round_4',
+            'scoring_system' => 'Total 16 Poin',
+            'games_a' => 9,
+            'games_b' => 7,
+            'score_a' => 9,
+            'score_b' => 7,
+            'status' => 'completed',
+        ])->assertSessionHasNoErrors()->assertRedirect(route('scoring.recap', $session->session_id));
+
+        $this->assertEquals('Finished', $session->fresh()->status_session);
+    }
+
     public function test_permanent_withdrawal_below_double_quota_allows_early_recap()
     {
         foreach (['Americano', 'Team Americano'] as $format) {
