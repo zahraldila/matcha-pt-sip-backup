@@ -108,4 +108,9 @@ class SessionModel extends Model
     {
         return $this->hasMany(Drawing::class, 'session_id', 'session_id');
     }
+
+    public function matches()
+    {
+        return $this->hasManyThrough(GameMatch::class, Drawing::class, 'session_id', 'drawing_id', 'session_id', 'drawing_id');
+    }
 }

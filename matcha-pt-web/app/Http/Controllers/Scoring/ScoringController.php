@@ -34,8 +34,8 @@ class ScoringController extends Controller
      */
     public function live($id = 1)
     {
-        $game = $this->getGameData($id);
         $session = SessionModel::findOrFail((int) $id);
+        $game = $this->getGameData($session);
         $user = Auth::user();
         $isHost = $this->isHostForSession($session);
         $userRole = $user ? $user->role : 'guest';
@@ -64,13 +64,17 @@ class ScoringController extends Controller
             return redirect()->route('scoring.recap', $game['id']);
         }
 
+        // Tiap query = satu perjalanan ke database jauh: muat semua match & skor sesi sekali, dipakai getScoreFromDatabase
+        $matches = $session->matches()->with('scores')->withCount('participants')->orderBy('nomor_match')->get();
+        $session->setRelation('matches', $matches->where('drawing_id', $matches->max('drawing_id'))->keyBy('nomor_match'));
+
         // Tentukan round aktif (normalisasi dari query param atau default ronde aktif sesi)
         $rawRound = request('round');
         if ($rawRound) {
             $rNum = preg_replace('/[^0-9]/', '', $rawRound);
             $activeRound = ! empty($rNum) ? "round_{$rNum}" : 'round_1';
         } else {
-            $activeRound = $savedScores['_meta']['active_round'] ?? $this->resolveActiveRoundFromDatabase((int) $id) ?? 'round_1';
+            $activeRound = $savedScores['_meta']['active_round'] ?? $this->resolveActiveRoundFromDatabase($session, $game) ?? 'round_1';
         }
 
         $courtIndex = (int) request('court', 0);
@@ -79,7 +83,7 @@ class ScoringController extends Controller
         $scoringSystem = ScoringService::detectScoringSystem($game['scoring_system'] ?? '');
 
         // Validasi urutan akses ronde
-        $roundAccess = $this->getRoundAccess($game, $scoringSystem, $savedScores);
+        $roundAccess = $this->getRoundAccess($game, $scoringSystem, $savedScores, null, $session);
         if (! ($roundAccess[$activeRound] ?? false)) {
             $firstAccessibleRound = array_key_last(array_filter($roundAccess)) ?: 'round_1';
 
@@ -136,12 +140,15 @@ class ScoringController extends Controller
         $cacheUpdated = false;
         foreach ($matchContext['matches'] as $mIdx => $m) {
             $mKey = ($courtCount > 1) ? "{$activeRound}_court_".($mIdx + 1) : $activeRound;
-            if ($isHost) {
-                ScoringService::ensureMatchAndParticipants($game['id'], $activeRound, $mIdx, $matchContext);
+            $match = $session->matches->get($this->matchNumber($session, $activeRound, $mIdx));
+            if ($isHost && (! $match?->court_id || ! $match->participants_count)) {
+                ScoringService::ensureMatchAndParticipants($session, $activeRound, $mIdx, $matchContext);
             }
 
-            $officialDbScore = $this->getOfficialCompletedScoreFromDatabase($game['id'], $activeRound, $mIdx);
-            $dbScore = $officialDbScore ?: $this->getScoreFromDatabase($game['id'], $activeRound, $mIdx);
+            $dbScore = $this->getScoreFromDatabase($session, $activeRound, $mIdx);
+            if ($dbScore && ($dbScore['has_final_row'] || ScoringService::isMatchTerminal($dbScore['status']))) {
+                $dbScore = $this->getOfficialCompletedScoreFromDatabase($session, $activeRound, $mIdx) ?: $dbScore;
+            }
             $cachedScore = $savedScores[$mKey] ?? null;
             $cachedVersion = (int) ($cachedScore['version'] ?? 0);
             $dbVersion = (int) ($dbScore['version'] ?? 0);
@@ -195,8 +202,8 @@ class ScoringController extends Controller
         // Multi-court NEVER falls back to $savedScores[$activeRound]
         $matchScore = $savedScores[$matchKey] ?? ($courtCount > 1 ? [] : ($savedScores[$activeRound] ?? []));
         $currentScore = array_merge($defaultScore, $matchScore);
-        $pausedPlayerIds = ScoringService::getPausedPlayerIds($session);
-        $withdrawnPlayerIds = ScoringService::getWithdrawnPlayerIds($session);
+        $pausedPlayerIds = $game['paused_player_ids'];
+        $withdrawnPlayerIds = $game['withdrawn_player_ids'];
         $inactivePlayerIds = array_values(array_unique(array_merge($withdrawnPlayerIds, $pausedPlayerIds)));
         $canFinishSessionEarly = $this->canFinishEarlyAfterWithdrawal($game, $activeRound, $inactivePlayerIds);
         $isSingleMode = strtolower($session->jenis_permainan ?? ($game['jenis_permainan'] ?? 'Double')) === 'single';
@@ -3537,7 +3544,6 @@ class ScoringController extends Controller
                     'user_id' => $p->user_id,
                     'name' => $p->nama,
                     'gender' => $p->gender ?? 'Male',
-                    'age' => $p->usia,
                     'level' => $p->level ?? 'Intermediate',
                     'is_member' => ! empty($p->user_id),
                     'avatar' => $p->user->foto ?? ($p->foto ?? null),
@@ -3822,6 +3828,8 @@ class ScoringController extends Controller
                     'avatar' => $dbSession->host->foto ?? null,
                 ],
                 'participants' => $participants,
+                'paused_player_ids' => $pausedIds,
+                'withdrawn_player_ids' => $withdrawnIds,
                 'drawing' => $drawingMap,
                 'share_token' => $dbSession->share_token,
                 'share_url' => $dbSession->share_token ? route('games.share', $dbSession->share_token) : route('scoring.recap', $dbSession->session_id),
@@ -3835,7 +3843,7 @@ class ScoringController extends Controller
      * Cek apakah seluruh match dan court pada round tertentu sudah terminal (status === 'completed' atau 'stopped').
      * Memvalidasi data dari cache dan database secara komprehensif.
      */
-    private function isRoundFullyCompleted(array $game, string $roundKey, array $savedScores): bool
+    private function isRoundFullyCompleted(array $game, string $roundKey, array $savedScores, ?SessionModel $session = null): bool
     {
         $round = $game['drawing'][$roundKey] ?? [];
         $matches = $round['matches'] ?? [];
@@ -3845,7 +3853,7 @@ class ScoringController extends Controller
         if ($matchCount === 0) {
             $score = $savedScores[$roundKey] ?? ($savedScores["{$roundKey}_court_1"] ?? null);
             if (! $score || ! ScoringService::isMatchTerminal($score['status'] ?? '')) {
-                $dbScore = $this->getScoreFromDatabase($game['id'], $roundKey, 0);
+                $dbScore = $this->getScoreFromDatabase($session ?? $game['id'], $roundKey, 0);
                 if ($dbScore && ScoringService::isMatchTerminal($dbScore['status'] ?? '')) {
                     $score = $dbScore;
                 }
@@ -3866,7 +3874,7 @@ class ScoringController extends Controller
 
             // Cross-check ke database jika score belum ada di cache atau statusnya belum terminal
             if (! $score || ! ScoringService::isMatchTerminal($score['status'] ?? '')) {
-                $dbScore = $this->getScoreFromDatabase($game['id'], $roundKey, $matchIndex);
+                $dbScore = $this->getScoreFromDatabase($session ?? $game['id'], $roundKey, $matchIndex);
                 if ($dbScore && ScoringService::isMatchTerminal($dbScore['status'] ?? '')) {
                     $score = $dbScore;
                 }
@@ -3937,7 +3945,7 @@ class ScoringController extends Controller
     /**
      * Determine which scoring rounds are unlocked in sequence, up to $untilRound when given.
      */
-    private function getRoundAccess(array $game, array $scoringSystem, array $savedScores, ?string $untilRound = null): array
+    private function getRoundAccess(array $game, array $scoringSystem, array $savedScores, ?string $untilRound = null, ?SessionModel $session = null): array
     {
         $drawingRounds = ! empty($game['drawing']) ? array_keys($game['drawing']) : [];
         if (empty($drawingRounds) && ! empty($game['id'])) {
@@ -3985,7 +3993,7 @@ class ScoringController extends Controller
                 continue;
             }
 
-            $previousRoundCompleted = $this->isRoundFullyCompleted($game, $roundKey, $savedScores);
+            $previousRoundCompleted = $this->isRoundFullyCompleted($game, $roundKey, $savedScores, $session);
         }
 
         return $roundAccess;
@@ -4055,6 +4063,16 @@ class ScoringController extends Controller
     }
 
     /**
+     * Nomor tb_match untuk round & court tertentu.
+     */
+    private function matchNumber(SessionModel $session, string $round, int $courtIndex): int
+    {
+        $rNum = preg_match('/(\d+)/', $round, $rMatch) ? (int) $rMatch[1] : 1;
+
+        return ($rNum - 1) * ScoringService::matchSlotsPerRound($session) + ($courtIndex + 1);
+    }
+
+    /**
      * Ambil skor dari database (tb_match & tb_score) untuk round & court tertentu.
      *
      * @param  SessionModel|int  $session
@@ -4064,19 +4082,16 @@ class ScoringController extends Controller
     {
         try {
             $session = $session instanceof SessionModel ? $session : SessionModel::with('courts')->find((int) $session);
-            if (! $match) {
+            if (! $match && $session?->relationLoaded('matches')) {
+                $match = $session->matches->get($this->matchNumber($session, $round, $courtIndex));
+            } elseif (! $match) {
                 $drawing = $session ? ScoringService::getAuthoritativeDrawing($session) : null;
                 if (! $drawing) {
                     return null;
                 }
 
-                $courtCount = ScoringService::matchSlotsPerRound($session);
-                preg_match('/(\d+)/', $round, $rMatch);
-                $rNum = isset($rMatch[1]) ? (int) $rMatch[1] : 1;
-                $nomorMatch = ($rNum - 1) * $courtCount + ($courtIndex + 1);
-
                 $match = GameMatch::where('drawing_id', $drawing->drawing_id)
-                    ->where('nomor_match', $nomorMatch)
+                    ->where('nomor_match', $this->matchNumber($session, $round, $courtIndex))
                     ->first();
             }
 
@@ -4084,11 +4099,13 @@ class ScoringController extends Controller
                 return null;
             }
 
-            $scores = Score::where('match_id', $match->match_id)
-                ->orderBy('set_number', 'asc')
-                ->orderBy('version', 'desc')
-                ->orderBy('score_id', 'desc')
-                ->get();
+            $scores = $match->relationLoaded('scores')
+                ? $match->scores->sortBy([['set_number', 'asc'], ['version', 'desc'], ['score_id', 'desc']])->values()
+                : Score::where('match_id', $match->match_id)
+                    ->orderBy('set_number', 'asc')
+                    ->orderBy('version', 'desc')
+                    ->orderBy('score_id', 'desc')
+                    ->get();
             // A save committed between the two reads: the old status and winner do not belong to the newer score
             if ((int) $scores->max('version') > (int) $match->version) {
                 $match = $match->fresh() ?? $match;
@@ -4822,39 +4839,32 @@ class ScoringController extends Controller
      * Cari ronde yang sedang aktif dari database jika cache metadata belum ada.
      * Mengelompokkan pertandingan per ronde dan memverifikasi kelengkapan seluruh court secara berurutan.
      */
-    protected function resolveActiveRoundFromDatabase(int $gameId): string
+    protected function resolveActiveRoundFromDatabase(SessionModel|int $session, ?array $gameData = null): string
     {
         try {
-            $session = SessionModel::with('courts')->find($gameId);
+            $session = $session instanceof SessionModel ? $session : SessionModel::with('courts')->find($session);
             if (! $session) {
                 return 'round_1';
             }
+            $gameId = $session->session_id;
 
             // Jika skema database memiliki kolom active_round dan sudah terisi, utamakan nilai persisten ini
             if (SchemaCache::hasColumn('tb_session', 'active_round')) {
-                $persistedActiveRound = DB::table('tb_session')->where('session_id', $gameId)->value('active_round') ?? $session->active_round;
+                $persistedActiveRound = $session->active_round;
                 if (! empty($persistedActiveRound)) {
                     return (string) $persistedActiveRound;
                 }
             }
 
-            $drawing = Drawing::where('session_id', $gameId)->first();
-            if (! $drawing) {
-                return 'round_1';
-            }
-
             $courtCount = ScoringService::matchSlotsPerRound($session);
-            $matches = GameMatch::where('drawing_id', $drawing->drawing_id)
-                ->orderBy('nomor_match', 'asc')
-                ->get()
-                ->keyBy('nomor_match');
+            $matches = $session->matches->keyBy('nomor_match');
 
             if ($matches->isEmpty()) {
                 return 'round_1';
             }
 
             // Dapatkan jumlah ronde yang valid dari drawing atau cache schedule
-            $gameData = $this->getGameData($gameId);
+            $gameData ??= $this->getGameData($session);
             $drawingRounds = $gameData['drawing'] ?? [];
             if (empty($drawingRounds)) {
                 $cachedSchedule = Cache::get("drawing.schedule_{$gameId}");

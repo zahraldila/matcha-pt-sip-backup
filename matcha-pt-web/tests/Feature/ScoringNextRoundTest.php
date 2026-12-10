@@ -137,6 +137,15 @@ class ScoringNextRoundTest extends TestCase
             });
         }
 
+        if (! Schema::hasTable('tb_match_participant')) {
+            Schema::create('tb_match_participant', function ($table) {
+                $table->id('match_participant_id');
+                $table->unsignedBigInteger('match_id');
+                $table->unsignedBigInteger('player_id');
+                $table->string('side')->nullable();
+            });
+        }
+
         if (! Schema::hasTable('tb_score')) {
             Schema::create('tb_score', function ($table) {
                 $table->id('score_id');

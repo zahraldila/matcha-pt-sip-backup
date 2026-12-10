@@ -2066,48 +2066,33 @@ class ScoringService
     public static function getWithdrawnPlayerIds($session): array
     {
         $sessionId = ($session instanceof SessionModel) ? $session->session_id : (int) $session;
-        $withdrawnIds = [];
 
         // 1. Dari basis data tb_session_player jika kolom status tersedia
-        try {
-            if (SchemaCache::hasTable('tb_session_player') && SchemaCache::hasColumn('tb_session_player', 'status')) {
-                $dbIds = DB::table('tb_session_player')
-                    ->where('session_id', $sessionId)
-                    ->where('status', 'withdrawn')
-                    ->pluck('player_id')
-                    ->map(fn ($id) => (int) $id)
-                    ->all();
-                $withdrawnIds = array_merge($withdrawnIds, $dbIds);
-            }
-        } catch (\Throwable $e) {
-            // Ignore DB check error in tests with partial schemas
-        }
+        $statuses = self::sessionPlayerStatuses($sessionId);
+        $withdrawnIds = array_keys($statuses, 'withdrawn', true);
 
         // 2. Dari tb_match yang berstatus Stopped dengan withdrawn_player_ids
         try {
             if (SchemaCache::hasTable('tb_match') && SchemaCache::hasTable('tb_drawing') && SchemaCache::hasColumn('tb_match', 'withdrawn_player_ids')) {
-                $drawingIds = DB::table('tb_drawing')->where('session_id', $sessionId)->pluck('drawing_id');
-                if ($drawingIds->isNotEmpty()) {
-                    $query = DB::table('tb_match')
-                        ->whereIn('drawing_id', $drawingIds)
-                        ->where('status_match', 'Stopped')
-                        ->whereNotNull('withdrawn_player_ids');
+                $query = DB::table('tb_match')
+                    ->whereIn('drawing_id', DB::table('tb_drawing')->where('session_id', $sessionId)->select('drawing_id'))
+                    ->where('status_match', 'Stopped')
+                    ->whereNotNull('withdrawn_player_ids');
 
-                    if (SchemaCache::hasColumn('tb_match', 'stop_type')) {
-                        $query->where(function ($q) {
-                            $q->whereNull('stop_type')
-                                ->orWhereNotIn('stop_type', ['temporary_pause', 'pause_players', 'keep_in_session']);
-                        });
-                    }
+                if (SchemaCache::hasColumn('tb_match', 'stop_type')) {
+                    $query->where(function ($q) {
+                        $q->whereNull('stop_type')
+                            ->orWhereNotIn('stop_type', ['temporary_pause', 'pause_players', 'keep_in_session']);
+                    });
+                }
 
-                    $matchWithdrawnRaw = $query->pluck('withdrawn_player_ids');
+                $matchWithdrawnRaw = $query->pluck('withdrawn_player_ids');
 
-                    foreach ($matchWithdrawnRaw as $raw) {
-                        $decoded = json_decode($raw, true);
-                        if (is_array($decoded)) {
-                            foreach ($decoded as $dId) {
-                                $withdrawnIds[] = (int) $dId;
-                            }
+                foreach ($matchWithdrawnRaw as $raw) {
+                    $decoded = json_decode($raw, true);
+                    if (is_array($decoded)) {
+                        foreach ($decoded as $dId) {
+                            $withdrawnIds[] = (int) $dId;
                         }
                     }
                 }
@@ -2126,20 +2111,7 @@ class ScoringService
         }
 
         // Pemain yang berstatus active atau resting di tb_session_player secara mutlak TIDAK BOLEH dianggap withdrawn
-        try {
-            if (SchemaCache::hasTable('tb_session_player') && SchemaCache::hasColumn('tb_session_player', 'status')) {
-                $activeOrRestingIds = DB::table('tb_session_player')
-                    ->where('session_id', $sessionId)
-                    ->whereIn('status', ['active', 'resting'])
-                    ->pluck('player_id')
-                    ->map(fn ($id) => (int) $id)
-                    ->all();
-
-                $withdrawnIds = array_values(array_diff($withdrawnIds, $activeOrRestingIds));
-            }
-        } catch (\Throwable $e) {
-            // Ignore
-        }
+        $withdrawnIds = array_diff($withdrawnIds, array_keys(array_intersect($statuses, ['active', 'resting'])));
 
         return array_values(array_unique(array_filter($withdrawnIds, fn ($id) => (int) $id > 0)));
     }
@@ -2153,22 +2125,10 @@ class ScoringService
     public static function getPausedPlayerIds($session): array
     {
         $sessionId = ($session instanceof SessionModel) ? $session->session_id : (int) $session;
-        $pausedIds = [];
 
         // 1. Dari basis data tb_session_player jika kolom status tersedia
-        try {
-            if (SchemaCache::hasTable('tb_session_player') && SchemaCache::hasColumn('tb_session_player', 'status')) {
-                $dbIds = DB::table('tb_session_player')
-                    ->where('session_id', $sessionId)
-                    ->where('status', 'resting')
-                    ->pluck('player_id')
-                    ->map(fn ($id) => (int) $id)
-                    ->all();
-                $pausedIds = array_merge($pausedIds, $dbIds);
-            }
-        } catch (\Throwable $e) {
-            // Ignore DB check error in tests with partial schemas
-        }
+        $statuses = self::sessionPlayerStatuses($sessionId);
+        $pausedIds = array_keys($statuses, 'resting', true);
 
         // 2. Dari Cache scoring.game_{sessionId}
         $cacheMeta = Cache::get("scoring.game_{$sessionId}", []);
@@ -2189,22 +2149,25 @@ class ScoringService
         }
 
         // Pemain yang sudah kembali active atau keluar di tb_session_player tidak boleh dianggap resting
-        try {
-            if (SchemaCache::hasTable('tb_session_player') && SchemaCache::hasColumn('tb_session_player', 'status')) {
-                $nonRestingIds = DB::table('tb_session_player')
-                    ->where('session_id', $sessionId)
-                    ->whereIn('status', ['active', 'withdrawn'])
-                    ->pluck('player_id')
-                    ->map(fn ($id) => (int) $id)
-                    ->all();
-
-                $pausedIds = array_values(array_diff($pausedIds, $nonRestingIds));
-            }
-        } catch (\Throwable $e) {
-            // Ignore
-        }
+        $pausedIds = array_diff($pausedIds, array_keys(array_intersect($statuses, ['active', 'withdrawn'])));
 
         return array_values(array_unique(array_filter($pausedIds, fn ($id) => (int) $id > 0)));
+    }
+
+    /**
+     * @return array<int, string|null> status tb_session_player per player_id
+     */
+    private static function sessionPlayerStatuses(int $sessionId): array
+    {
+        try {
+            if (SchemaCache::hasTable('tb_session_player') && SchemaCache::hasColumn('tb_session_player', 'status')) {
+                return DB::table('tb_session_player')->where('session_id', $sessionId)->pluck('status', 'player_id')->all();
+            }
+        } catch (\Throwable $e) {
+            // Ignore DB check error in tests with partial schemas
+        }
+
+        return [];
     }
 
     /**
@@ -2540,19 +2503,16 @@ class ScoringService
         // 2. Cek dari database tb_match (apakah ada match yang dihentikan)
         try {
             if (SchemaCache::hasTable('tb_match') && SchemaCache::hasTable('tb_drawing')) {
-                $drawingIds = DB::table('tb_drawing')->where('session_id', $sessionId)->pluck('drawing_id');
-                if ($drawingIds->isNotEmpty()) {
-                    $hasStoppedMatch = DB::table('tb_match')
-                        ->whereIn('drawing_id', $drawingIds)
-                        ->where(function ($q) {
-                            $q->where('status_match', 'Stopped')
-                                ->orWhereNotNull('stop_type');
-                        })
-                        ->exists();
+                $hasStoppedMatch = DB::table('tb_match')
+                    ->whereIn('drawing_id', DB::table('tb_drawing')->where('session_id', $sessionId)->select('drawing_id'))
+                    ->where(function ($q) {
+                        $q->where('status_match', 'Stopped')
+                            ->orWhereNotNull('stop_type');
+                    })
+                    ->exists();
 
-                    if ($hasStoppedMatch) {
-                        return true;
-                    }
+                if ($hasStoppedMatch) {
+                    return true;
                 }
             }
         } catch (\Throwable $e) {

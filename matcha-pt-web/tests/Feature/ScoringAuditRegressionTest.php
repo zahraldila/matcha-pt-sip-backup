@@ -507,6 +507,23 @@ class ScoringAuditRegressionTest extends TestCase
         $this->assertSame($eventLogs + 3, DB::table('tb_score')->where('status_score', 'EventLog')->count());
     }
 
+    public function test_opening_the_live_page_loads_the_session_and_its_matches_once(): void
+    {
+        [$session, $host] = $this->createSession(8, 2, 'Total 21 Points');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        $this->postPoints($host, $session, 'round_1', 1, 2, ['A', 'B', 'A'])->assertOk();
+        $this->get(route('scoring.live', $session->session_id))->assertOk();
+
+        DB::enableQueryLog();
+        $response = $this->get(route('scoring.live', $session->session_id));
+        $queries = DB::getQueryLog();
+        DB::disableQueryLog();
+
+        $response->assertOk()->assertViewHas('currentScore', fn (array $score) => $score['games_a'] === 2 && $score['games_b'] === 1);
+        // Each query is a round trip to a remote database: this page used to take about 100 of them
+        $this->assertLessThanOrEqual(18, count($queries), implode("\n", array_column($queries, 'query')));
+    }
+
     public function test_running_match_stopped_in_the_database_refuses_more_points(): void
     {
         [$session, $host] = $this->createSession(4, 1, 'Total 16 Points');
