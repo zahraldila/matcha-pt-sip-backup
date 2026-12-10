@@ -428,6 +428,64 @@ class ScoringAuditRegressionTest extends TestCase
         ];
     }
 
+    #[DataProvider('drawFinishCases')]
+    public function test_session_whose_last_match_ended_level_is_recorded_as_a_draw(bool $isSynced, bool $cacheExpired): void
+    {
+        [$session, $host] = $this->createSession(4, 1, 'Total 16 Points');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        if ($isSynced) {
+            $this->postPoints($host, $session, 'round_1', 1, 1, [...array_fill(0, 8, 'A'), ...array_fill(0, 8, 'B')])
+                ->assertJson(['games_a' => 8, 'games_b' => 8, 'status' => 'completed', 'winner_team' => null]);
+        }
+        if ($cacheExpired) {
+            Cache::forget("scoring.game_{$session->session_id}");
+        }
+
+        // The live console form names Team A as the winner of a level score
+        $this->actingAs($host)->post(route('scoring.finish'), [
+            'game_id' => $session->session_id, 'round' => 'round_1', 'match_key' => 'round_1', 'status' => 'completed', 'is_stopped' => '0',
+            'score_a' => 8, 'score_b' => 8, 'sets_a' => 0, 'sets_b' => 0, 'games_a' => 8, 'games_b' => 8,
+            'set_history' => json_encode([['set' => 1, 'score_a' => 8, 'score_b' => 8]]), 'winner_team' => 'Team A',
+        ])->assertSessionHasNoErrors()->assertRedirect(route('scoring.recap', $session->session_id));
+
+        $this->assertDatabaseHas('tb_match', ['nomor_match' => 1, 'status_match' => 'Completed', 'winner_team' => null]);
+        $this->assertSame(array_fill(0, 4, 'Seri'), DB::table('tb_playing_history')->pluck('status_permainan')->all());
+        $recap = $this->actingAs($host)->get(route('scoring.recap', $session->session_id))->assertOk();
+        $this->assertSame([], $this->winBadgeTeams($recap));
+        $this->assertSame([0, 0, 0, 0], collect($recap->viewData('rankedPlayers'))->pluck('wins')->all());
+    }
+
+    /**
+     * @return array<string, array{0: bool, 1: bool}>
+     */
+    public static function drawFinishCases(): array
+    {
+        return [
+            'score recorded by the server' => [true, false],
+            'score cache expired' => [true, true],
+            'final score only in the form' => [false, false],
+        ];
+    }
+
+    public function test_last_match_stopped_at_a_level_score_gives_no_team_a_set(): void
+    {
+        [$session, $host] = $this->createSession(4, 1, 'Total of 3');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        $this->completeRoundAndAdvance($session, $host, 1);
+        $this->completeRoundAndAdvance($session, $host, 2);
+        $cacheKey = "scoring.game_{$session->session_id}";
+        Cache::put($cacheKey, [...Cache::get($cacheKey), 'round_3' => ['status' => 'stopped', 'games_a' => 3, 'games_b' => 3]], now()->addHour());
+
+        $this->actingAs($host)->post(route('scoring.finish'), [
+            'game_id' => $session->session_id, 'round' => 'round_3', 'match_key' => 'round_3', 'status' => 'stopped', 'is_stopped' => '1',
+            'games_a' => 3, 'games_b' => 3,
+        ])->assertSessionHasNoErrors()->assertRedirect(route('scoring.recap', $session->session_id));
+
+        $match = DB::table('tb_match')->where('nomor_match', 3)->first();
+        $this->assertSame(['Stopped', null], [$match->status_match, $match->winner_team]);
+        $this->assertDatabaseHas('tb_score', ['match_id' => $match->match_id, 'game_score_a' => 3, 'game_score_b' => 3, 'set_score_a' => 0, 'set_score_b' => 0]);
+    }
+
     public function test_guest_opening_the_recap_leaves_a_running_session_running(): void
     {
         [$session, $host] = $this->createSession(8, 2, 'Total 21 Points');
@@ -824,6 +882,17 @@ class ScoringAuditRegressionTest extends TestCase
             $t->integer('version')->nullable();
             $t->string('last_event_id')->nullable();
             $t->timestamps();
+        });
+        Schema::create('tb_playing_history', function ($t) {
+            $t->id('history_id');
+            $t->unsignedBigInteger('player_id');
+            $t->unsignedBigInteger('match_id');
+            $t->integer('jumlah_permainan')->default(1);
+            $t->dateTime('waktu_permainan')->nullable();
+            $t->string('status_permainan')->nullable();
+            $t->unsignedBigInteger('partner_player_id')->nullable();
+            $t->unsignedBigInteger('opponent_player_id')->nullable();
+            $t->dateTime('created_at')->nullable();
         });
         Schema::create('tb_kudos', function ($t) {
             $t->id('kudos_id');

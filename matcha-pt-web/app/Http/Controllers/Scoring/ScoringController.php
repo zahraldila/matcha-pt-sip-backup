@@ -2735,26 +2735,25 @@ class ScoringController extends Controller
                     $setsB = $calcSetsB;
                 }
             }
-            if ($setsA === 0 && $setsB === 0 && ($gamesA > 0 || $gamesB > 0)) {
-                if ($gamesA >= $gamesB) {
-                    $setsA = 1;
-                } else {
-                    $setsB = 1;
-                }
+            if ($setsA === 0 && $setsB === 0) {
+                $setsA = $gamesA > $gamesB ? 1 : 0;
+                $setsB = $gamesB > $gamesA ? 1 : 0;
             }
+        }
 
-            if (! $winnerTeam && ! $isStopped) {
-                $winnerTeam = $setsA >= $setsB ? 'Team A' : 'Team B';
-            }
-        } else {
-            if (! $winnerTeam && ! $isStopped) {
-                $winnerTeam = $gamesA >= $gamesB ? 'Team A' : 'Team B';
-            }
+        // Pemenang dari klien hanya dipakai untuk walkover. Urutan sama dengan klasemen (set, lalu game); imbang berarti seri.
+        if (! $isStopped && (! $winnerTeam || (! $isRecorded && ! $isWalkover))) {
+            $winnerTeam = match (($setsA <=> $setsB) ?: ($gamesA <=> $gamesB)) {
+                1 => 'Team A',
+                -1 => 'Team B',
+                default => null,
+            };
         }
 
         if ($isWalkover) {
             // Klasemen membaca pemenang dari set lebih dulu; skor game walkover bisa dipimpin tim yang kalah.
-            [$setsA, $setsB] = $winnerTeam === 'Team B' ? [0, 1] : [1, 0];
+            $setsA = $winnerTeam === 'Team A' ? 1 : 0;
+            $setsB = $winnerTeam === 'Team B' ? 1 : 0;
         }
 
         // 1. Simpan skor final ke Cache (shared)
