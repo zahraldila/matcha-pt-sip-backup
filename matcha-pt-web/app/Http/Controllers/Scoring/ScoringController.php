@@ -3006,12 +3006,12 @@ class ScoringController extends Controller
         $cacheKey = "scoring.game_{$game['id']}";
         $savedScores = Cache::get($cacheKey, []);
 
-        // Lengkapi cache dari database agar ronde yang tidak ada/stale tetap terbaca.
+        // Lengkapi skor dari database agar ronde yang tidak ada/stale tetap terbaca.
+        // Jangan ditulis balik ke cache: recap bisa dibuka siapa saja saat sesi masih berjalan.
         try {
             $drawingRecord = Drawing::where('session_id', $game['id'])->first();
             if ($drawingRecord) {
                 $matches = GameMatch::with('scores')->where('drawing_id', $drawingRecord->drawing_id)->get();
-                $dbScoresRecovered = false;
                 $session = SessionModel::with('courts')->find($game['id']);
                 $courtCount = $session ? ScoringService::matchSlotsPerRound($session) : 1;
 
@@ -3047,8 +3047,6 @@ class ScoringController extends Controller
 
                     $isStopped = ($match->status_match === 'Stopped');
                     if ($authScores->isNotEmpty() || $match->status_match === 'Completed' || $isStopped) {
-                        $dbScoresRecovered = true;
-
                         // Tentukan pemenang secara objektif (hindari badge WIN sepihak jika hasil seri atau dihentikan)
                         $winnerTeam = $match->winner_team;
                         if ($isStopped) {
@@ -3092,17 +3090,12 @@ class ScoringController extends Controller
                             'updated_at' => $match->updated_at ? $match->updated_at->toDateTimeString() : now()->toDateTimeString(),
                         ];
                         if (! $isStopped && ($isMatchTerminal || $isSessionFinished)) {
-                            $savedScores['_meta'] = [
-                                'finished_at' => $match->updated_at ? $match->updated_at->toDateTimeString() : now()->toDateTimeString(),
-                                'last_round_key' => $rKey,
-                                'status' => 'finished',
-                            ];
+                            $savedScores['_meta']['last_round_key'] = $rKey;
+                            if ($isSessionFinished) {
+                                $savedScores['_meta']['status'] = 'finished';
+                            }
                         }
                     }
-                }
-
-                if ($dbScoresRecovered) {
-                    Cache::put($cacheKey, $savedScores, now()->addHours(4));
                 }
             }
         } catch (\Throwable $e) {

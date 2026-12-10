@@ -428,6 +428,26 @@ class ScoringAuditRegressionTest extends TestCase
         ];
     }
 
+    public function test_guest_opening_the_recap_leaves_a_running_session_running(): void
+    {
+        [$session, $host] = $this->createSession(8, 2, 'Total 21 Points');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        $this->postPoints($host, $session, 'round_1', 1, 2, array_fill(0, 21, 'A'))->assertJson(['status' => 'completed']);
+        $this->postPoints($host, $session, 'round_1', 2, 2, ['A', 'A', 'B'])->assertJson(['status' => 'in_progress']);
+        $scoresBefore = Cache::get("scoring.game_{$session->session_id}");
+        $running = $this->scheduledRounds($session)[1]['matches'][1];
+
+        auth()->logout();
+        $recap = $this->get(route('scoring.recap', $session->session_id))->assertOk();
+
+        $this->assertSame($scoresBefore, Cache::get("scoring.game_{$session->session_id}"));
+        $this->getJson(route('scoring.get-score', ['gameId' => $session->session_id, 'round' => 'round_1']))
+            ->assertOk()->assertJson(['is_session_finished' => false]);
+        $leader = collect($recap->viewData('rankedPlayers'))->firstWhere('name', $running['team_a'][0]['name']);
+        $this->assertSame(0, $leader['wins'], 'Match yang masih berjalan belum dihitung sebagai kemenangan.');
+        $this->actingAs($host)->get(route('scoring.live', $session->session_id))->assertOk();
+    }
+
     public function test_score_polling_with_a_mismatched_round_does_not_copy_scores_into_another_match(): void
     {
         [$session, $host] = $this->createSession(8, 2, 'Total 21 Points');
