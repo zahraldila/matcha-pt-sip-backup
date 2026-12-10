@@ -6,6 +6,8 @@ use App\Models\Court;
 use App\Models\Sport;
 use App\Models\User;
 use App\Models\Venue;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
@@ -55,6 +57,7 @@ class PublicVenueTest extends TestCase
                 $table->string('nama_pic')->nullable();
                 $table->string('google_maps_url')->nullable();
                 $table->string('sport_type')->nullable();
+                $table->unsignedInteger('jumlah_court')->nullable();
                 $table->string('tipe_arena')->nullable();
                 $table->string('jenis_permukaan')->nullable();
                 $table->timestamps();
@@ -559,6 +562,45 @@ class PublicVenueTest extends TestCase
         ]);
 
         $response->assertSessionHasErrors(['nama_venue']);
+    }
+
+    public function test_venue_is_registered_even_when_photo_storage_is_unavailable(): void
+    {
+        $owner = User::create(['nama' => 'Owner Foto', 'email' => 'owner_foto@matcha.com', 'role' => 'venue_owner', 'password' => bcrypt('secret')]);
+        $this->makePhotoStorageUnavailable();
+
+        $this->actingAs($owner)->post('/venues', ['nama_venue' => 'Venue Tanpa Foto', 'alamat' => 'Jl. Satu'])
+            ->assertRedirect()->assertSessionHas('success')->assertSessionMissing('error');
+        $this->actingAs($owner)->post('/venues', [
+            'nama_venue' => 'Venue Foto Gagal',
+            'alamat' => 'Jl. Dua',
+            'fotos' => [UploadedFile::fake()->create('a.jpg', 10, 'image/jpeg')],
+        ])->assertRedirect()->assertSessionHas('success')->assertSessionHas('error', '1 foto gagal diunggah. Tambahkan lagi dari halaman venue.');
+
+        $this->assertDatabaseHas('tb_venue', ['nama_venue' => 'Venue Tanpa Foto', 'foto' => null]);
+        $this->assertDatabaseHas('tb_venue', ['nama_venue' => 'Venue Foto Gagal', 'foto' => null]);
+    }
+
+    public function test_failed_photo_upload_keeps_the_stored_gallery_and_tells_the_owner(): void
+    {
+        $venue = $this->createValidVenue('Venue Galeri');
+        $venue->update(['foto' => 'https://cdn.test/a.jpg']);
+        $this->makePhotoStorageUnavailable();
+
+        $this->actingAs(User::find($venue->owner_user_id))->post("/venues/{$venue->venue_id}/photos", [
+            'existing_photos' => ['https://cdn.test/a.jpg'],
+            'new_photos' => [UploadedFile::fake()->create('b.jpg', 10, 'image/jpeg')],
+        ])->assertRedirect(route('venues.show', $venue->venue_id))
+            ->assertSessionHas('error', '1 foto gagal diunggah. Silakan coba lagi.')->assertSessionMissing('success');
+
+        $this->assertSame('https://cdn.test/a.jpg', $venue->fresh()->foto);
+    }
+
+    /** Supabase rejects the upload and the local folder cannot be created (public path is a file). */
+    private function makePhotoStorageUnavailable(): void
+    {
+        Http::fake(['*' => Http::response('', 403)]);
+        $this->app->usePublicPath(__FILE__);
     }
 
     /**

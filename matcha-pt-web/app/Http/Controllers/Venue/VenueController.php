@@ -263,22 +263,16 @@ class VenueController extends Controller
         }
 
         // 2. Upload foto-foto baru
+        $failedUploads = 0;
         if ($request->hasFile('new_photos')) {
             $supabase = app(SupabaseStorageService::class);
-            $uploadDir = public_path('uploads/venues');
-            if (! file_exists($uploadDir)) {
-                mkdir($uploadDir, 0755, true);
-            }
-
             foreach ($request->file('new_photos') as $file) {
                 if ($file && $file->isValid()) {
-                    $supabaseUrl = $supabase->upload($file, 'venues');
-                    if ($supabaseUrl) {
-                        $finalPhotos[] = $supabaseUrl;
+                    $photoUrl = $supabase->upload($file, 'venues');
+                    if ($photoUrl) {
+                        $finalPhotos[] = $photoUrl;
                     } else {
-                        $filename = time().'_'.uniqid().'.'.$file->getClientOriginalExtension();
-                        $file->move($uploadDir, $filename);
-                        $finalPhotos[] = 'uploads/venues/'.$filename;
+                        $failedUploads++;
                     }
                 }
             }
@@ -287,6 +281,11 @@ class VenueController extends Controller
         $fotoString = ! empty($finalPhotos) ? implode(', ', $finalPhotos) : null;
         Venue::where('venue_id', $venue->venue_id)->update(['foto' => $fotoString]);
         $this->clearVenueCaches();
+
+        if ($failedUploads > 0) {
+            return redirect()->route('venues.show', $venue->venue_id)
+                ->with('error', "{$failedUploads} foto gagal diunggah. Silakan coba lagi.");
+        }
 
         return redirect()->route('venues.show', $venue->venue_id)
             ->with('success', 'Galeri foto venue berhasil diperbarui!');
@@ -440,11 +439,8 @@ class VenueController extends Controller
         ]);
 
         $savedPaths = [];
+        $failedUploads = 0;
         $supabase = app(SupabaseStorageService::class);
-        $uploadDir = public_path('uploads/venues');
-        if (! file_exists($uploadDir)) {
-            mkdir($uploadDir, 0755, true);
-        }
 
         $filesToUpload = [];
         if ($request->hasFile('fotos')) {
@@ -455,15 +451,11 @@ class VenueController extends Controller
 
         foreach ($filesToUpload as $file) {
             if ($file && $file->isValid()) {
-                // Try Supabase Storage first
-                $supabaseUrl = $supabase->upload($file, 'venues');
-                if ($supabaseUrl) {
-                    $savedPaths[] = $supabaseUrl;
+                $photoUrl = $supabase->upload($file, 'venues');
+                if ($photoUrl) {
+                    $savedPaths[] = $photoUrl;
                 } else {
-                    // Fallback to local storage
-                    $filename = time().'_'.uniqid().'.'.$file->getClientOriginalExtension();
-                    $file->move($uploadDir, $filename);
-                    $savedPaths[] = 'uploads/venues/'.$filename;
+                    $failedUploads++;
                 }
             }
         }
@@ -508,7 +500,10 @@ class VenueController extends Controller
             'count' => $jumlahCourtFinal,
             'sport' => $sportTypeFinal,
             'type' => $tipeArenaFinal ?: 'Indoor',
-        ])->with('success', 'Venue berhasil didaftarkan. Silakan lengkapi data lapangan Anda.');
+        ])->with(array_filter([
+            'success' => 'Venue berhasil didaftarkan. Silakan lengkapi data lapangan Anda.',
+            'error' => $failedUploads > 0 ? "{$failedUploads} foto gagal diunggah. Tambahkan lagi dari halaman venue." : null,
+        ]));
     }
 
     /**
