@@ -157,7 +157,7 @@ class ScoringService
     public static function resolveSessionFormatName(SessionModel $session): string
     {
         try {
-            $drawing = Drawing::where('session_id', $session->session_id)->with('matchFormat')->first();
+            $drawing = $session->loadMissing('drawings.matchFormat')->drawings->first();
 
             return (string) ($drawing?->matchFormat?->nama_format ?? 'Americano');
         } catch (\Throwable $e) {
@@ -2381,14 +2381,11 @@ class ScoringService
         // 1. Coba baca dari match pertama pada drawing sesi ini di basis data
         if (SchemaCache::hasTable('tb_match') && SchemaCache::hasTable('tb_drawing') && SchemaCache::hasColumn('tb_match', 'player_notes')) {
             try {
-                $drawingIds = DB::table('tb_drawing')->where('session_id', $sessionId)->pluck('drawing_id');
-                if ($drawingIds->isNotEmpty()) {
-                    $firstMatch = GameMatch::whereIn('drawing_id', $drawingIds)->orderBy('nomor_match')->first();
-                    if ($firstMatch && ! empty($firstMatch->player_notes)) {
-                        $notes = is_array($firstMatch->player_notes) ? $firstMatch->player_notes : json_decode($firstMatch->player_notes, true);
-                        if (is_array($notes) && isset($notes['_schedule_meta']) && is_array($notes['_schedule_meta'])) {
-                            return $notes['_schedule_meta'];
-                        }
+                $firstMatch = GameMatch::whereHas('drawing', fn ($query) => $query->where('session_id', $sessionId))->orderBy('nomor_match')->first();
+                if ($firstMatch && ! empty($firstMatch->player_notes)) {
+                    $notes = is_array($firstMatch->player_notes) ? $firstMatch->player_notes : json_decode($firstMatch->player_notes, true);
+                    if (is_array($notes) && isset($notes['_schedule_meta']) && is_array($notes['_schedule_meta'])) {
+                        return $notes['_schedule_meta'];
                     }
                 }
             } catch (\Throwable $e) {

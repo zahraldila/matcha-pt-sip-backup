@@ -486,6 +486,40 @@ class ScoringAuditRegressionTest extends TestCase
         $this->assertDatabaseHas('tb_score', ['match_id' => $match->match_id, 'game_score_a' => 3, 'game_score_b' => 3, 'set_score_a' => 0, 'set_score_b' => 0]);
     }
 
+    public function test_points_of_a_running_match_are_saved_with_few_database_queries(): void
+    {
+        [$session, $host] = $this->createSession(8, 1, 'Total 16 Points');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        $this->completeRoundAndAdvance($session, $host, 1);
+        $this->postPoints($host, $session, 'round_2', 1, 1, ['A'])->assertOk();
+        // The live console polls the score between points, which replaces the cached score with the database copy
+        $this->getJson(route('scoring.get-score', ['gameId' => $session->session_id, 'round' => 'round_2', 'match_key' => 'round_2']))->assertOk();
+        $eventLogs = DB::table('tb_score')->where('status_score', 'EventLog')->count();
+
+        DB::enableQueryLog();
+        $response = $this->postPoints($host, $session, 'round_2', 1, 1, ['A', 'B', 'A']);
+        $queries = DB::getQueryLog();
+        DB::disableQueryLog();
+
+        $response->assertOk()->assertJson(['games_a' => 3, 'games_b' => 1, 'status' => 'in_progress']);
+        // Each query is a round trip to a remote database: one point used to take about 100 of them
+        $this->assertLessThanOrEqual(12, count($queries), implode("\n", array_column($queries, 'query')));
+        $this->assertSame($eventLogs + 3, DB::table('tb_score')->where('status_score', 'EventLog')->count());
+    }
+
+    public function test_running_match_stopped_in_the_database_refuses_more_points(): void
+    {
+        [$session, $host] = $this->createSession(4, 1, 'Total 16 Points');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        $this->postPoints($host, $session, 'round_1', 1, 1, ['A'])->assertOk();
+        DB::table('tb_match')->where('nomor_match', 1)->update(['status_match' => 'Stopped', 'stop_reason' => 'Hujan']);
+
+        $this->postPoints($host, $session, 'round_1', 1, 1, ['A'])
+            ->assertUnprocessable()->assertJson(['already_stopped' => true, 'stop_reason' => 'Hujan']);
+
+        $this->assertDatabaseMissing('tb_score', ['game_score_a' => 2]);
+    }
+
     public function test_guest_opening_the_recap_leaves_a_running_session_running(): void
     {
         [$session, $host] = $this->createSession(8, 2, 'Total 21 Points');

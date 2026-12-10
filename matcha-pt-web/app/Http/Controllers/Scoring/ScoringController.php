@@ -491,8 +491,14 @@ class ScoringController extends Controller
             $checkMatchKey = ScoringService::buildMatchKey($checkRound, $checkCourtNum, $checkCourtCount);
         }
 
+        $scoredMatch = null;
+        $isMatchStarted = false;
         if (! empty($checkGameId)) {
             $cachedScores = Cache::get("scoring.game_{$checkGameId}", []);
+            $cachedMatchId = $cachedScores[$checkMatchKey]['match_id'] ?? null;
+            if ($cachedMatchId) {
+                $scoredMatch = GameMatch::whereHas('drawing', fn ($query) => $query->where('session_id', $checkGameId))->find($cachedMatchId);
+            }
             $stoppedReason = null;
             $isStopped = false;
             if (! empty($checkMatchKey) && ($cachedScores[$checkMatchKey]['status'] ?? '') === 'stopped') {
@@ -513,8 +519,11 @@ class ScoringController extends Controller
                         $isStopped = true;
                         $stoppedReason = $mObj->stop_reason ?? null;
                     }
+                } elseif ($scoredMatch) {
+                    $isStopped = strtolower($scoredMatch->status_match ?? '') === 'stopped';
+                    $stoppedReason = $scoredMatch->stop_reason;
                 } elseif (! empty($checkRound)) {
-                    $dbOfficial = $this->getOfficialCompletedScoreFromDatabase($checkGameId, $checkRound, $checkCourt);
+                    $dbOfficial = $this->getOfficialCompletedScoreFromDatabase($session, $checkRound, $checkCourt);
                     if ($dbOfficial && ($dbOfficial['status'] ?? '') === 'stopped') {
                         $isStopped = true;
                         $stoppedReason = $dbOfficial['stop_reason'] ?? null;
@@ -532,8 +541,15 @@ class ScoringController extends Controller
                 ], 422);
             }
 
+            // Match berjalan yang poinnya sudah pernah diterima: akses ronde dan pesertanya sudah lolos cek, dan pemainnya
+            // tidak bisa diistirahatkan (lihat isMatchActivelyPlaying). Jangan ulangi cek itu di tiap poin: tiap query = satu perjalanan ke DB.
+            // Polling skor mengganti cache dengan salinan DB, yang menyimpan event-nya di persistent_event_ids.
+            $cachedMatchScore = $cachedScores[$checkMatchKey] ?? [];
+            $isMatchStarted = strtolower($scoredMatch?->status_match ?? '') === 'in progress'
+                && (! empty($cachedMatchScore['processed_events']) || ! empty($cachedMatchScore['persistent_event_ids']));
+
             // Periksa apakah status pemain telah berubah dan jadwal membutuhkan konfirmasi host sebelum match yang tidak valid dimulai
-            if (ScoringService::sessionNeedsScheduleAdjustment($checkGameId)) {
+            if (! $isMatchStarted && ScoringService::sessionNeedsScheduleAdjustment($checkGameId)) {
                 $targetRoundNum = 1;
                 if (preg_match('/(\d+)/', $checkRound, $rm)) {
                     $targetRoundNum = (int) $rm[1];
@@ -629,9 +645,7 @@ class ScoringController extends Controller
         $matchKey = $request->input('match_key');
         if (! $matchKey) {
             $courtNum = max(1, $request->integer('court', 1));
-            $slotSession = SessionModel::with(['courts', 'players'])->find($gameId);
-            $courtCount = $slotSession ? ScoringService::matchSlotsPerRound($slotSession) : 1;
-            $matchKey = ScoringService::buildMatchKey($round, $courtNum, max(1, $courtCount));
+            $matchKey = ScoringService::buildMatchKey($round, $courtNum, max(1, ScoringService::matchSlotsPerRound($session)));
         }
         $status = $request->input('status', 'in_progress');
         $courtIndex = 0;
@@ -647,7 +661,7 @@ class ScoringController extends Controller
         $scores = Cache::get($cacheKey, []);
 
         if (empty($scores[$matchKey])) {
-            $dbScore = $this->getScoreFromDatabase($gameId, $round, $courtIndex);
+            $dbScore = $this->getScoreFromDatabase($session, $round, $courtIndex);
             if ($dbScore && ($dbScore['status'] ?? '') === 'completed') {
                 $scores[$matchKey] = $dbScore;
                 Cache::put($cacheKey, $scores, now()->addHours(4));
@@ -688,9 +702,7 @@ class ScoringController extends Controller
             ]);
         }
 
-        $scoringSystemName = SessionModel::where('session_id', $gameId)->value('scoring_system')
-            ?? 'Total of 3';
-        $scoringSystem = ScoringService::detectScoringSystem($scoringSystemName);
+        $scoringSystem = ScoringService::detectScoringSystem($session->scoring_system ?? 'Total of 3');
         $gamesA = $request->integer('games_a', 0);
         $gamesB = $request->integer('games_b', 0);
 
@@ -714,38 +726,29 @@ class ScoringController extends Controller
             }
         }
 
-        // Fallback scoring system dari DB session (digunakan jika getGameData gagal)
-        $scoringSystem = ScoringService::detectScoringSystem(
-            SessionModel::where('session_id', $gameId)->value('scoring_system') ?? 'Total of 3'
-        );
-
-        try {
-            $game = $this->getGameData($gameId);
-            $scoringSystem = ScoringService::detectScoringSystem($game['scoring_system'] ?? 'Total of 3');
-            $roundAccess = $this->getRoundAccess($game, $scoringSystem, $scores);
-            if (! ($roundAccess[$round] ?? false)) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Ronde sebelumnya belum selesai.',
-                ], 422);
+        if (! $isMatchStarted) {
+            try {
+                $game = $this->getGameData($session);
+                $roundAccess = $this->getRoundAccess($game, $scoringSystem, $scores, $round);
+                if (! ($roundAccess[$round] ?? false)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Ronde sebelumnya belum selesai.',
+                    ], 422);
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Unable to validate round access before score update: '.$e->getMessage());
             }
-        } catch (\Throwable $e) {
-            Log::warning('Unable to validate round access before score update: '.$e->getMessage());
         }
 
         // Guard 2: Cek apakah sesi di database sudah berstatus Finished
-        try {
-            $dbSessionStatus = SessionModel::where('session_id', $gameId)->value('status_session');
-            if (strtolower($dbSessionStatus ?? '') === 'finished') {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Sesi pertandingan sudah selesai di database. Pembaruan skor diabaikan.',
-                    'saved' => $scores[$matchKey] ?? [],
-                    'match_key' => $matchKey,
-                ]);
-            }
-        } catch (\Throwable $e) {
-            // Abaikan kegagalan koneksi DB sekunder pada update AJAX realtime
+        if (strtolower($session->status_session ?? '') === 'finished') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Sesi pertandingan sudah selesai di database. Pembaruan skor diabaikan.',
+                'saved' => $scores[$matchKey] ?? [],
+                'match_key' => $matchKey,
+            ]);
         }
 
         $courtIndex = 0;
@@ -765,6 +768,9 @@ class ScoringController extends Controller
 
         try {
             $scores = Cache::get($cacheKey, []);
+            // Dibaca sekali setelah lock didapat: request lain bisa menulis selama menunggu lock.
+            $scoredMatch = $scoredMatch?->fresh();
+            $lockedDbScore = $this->getScoreFromDatabase($session, $round, $courtIndex, false, $scoredMatch);
 
             // Monotonic version per matchKey
             $prevVersion = (int) ($scores[$matchKey]['version'] ?? 0);
@@ -784,7 +790,7 @@ class ScoringController extends Controller
             $lastSavedEventId = $scores[$matchKey]['last_event_id'] ?? '';
             $dbCheck = null;
             if (empty($lastSavedEventId) || empty($processedEvents) || $prevVersion === 0) {
-                $dbCheck = $this->getScoreFromDatabase($gameId, $round, $courtIndex);
+                $dbCheck = $lockedDbScore;
                 if ($dbCheck) {
                     if (empty($lastSavedEventId)) {
                         $lastSavedEventId = $dbCheck['last_event_id'] ?? '';
@@ -865,8 +871,7 @@ class ScoringController extends Controller
             // Otoritas skor dihitung oleh server berdasarkan scoring event (bukan snapshot client).
             $currentState = $scores[$matchKey] ?? [];
             if (empty($currentState)) {
-                $dbScore = $this->getScoreFromDatabase($gameId, $round, $courtIndex);
-                $currentState = $dbScore ?: [
+                $currentState = $lockedDbScore ?: [
                     'score_a' => 0,
                     'score_b' => 0,
                     'games_a' => 0,
@@ -892,14 +897,13 @@ class ScoringController extends Controller
             // skor yang sudah selesai di cache atau database. Jaga skor 6-4 tetap 6-4 meski request lama 5-4 datang.
             $officialCompletedState = $currentState;
             if (! ScoringService::isMatchTerminal($officialCompletedState['status'] ?? '')) {
-                $dbScore = $this->getScoreFromDatabase($gameId, $round, $courtIndex);
-                if ($dbScore && ScoringService::isMatchTerminal($dbScore['status'] ?? '')) {
-                    $officialCompletedState = $dbScore;
+                if ($lockedDbScore && ScoringService::isMatchTerminal($lockedDbScore['status'] ?? '')) {
+                    $officialCompletedState = $lockedDbScore;
                 }
             }
 
-            if (! ScoringService::isMatchTerminal($officialCompletedState['status'] ?? '')) {
-                $rawFinalScore = $this->getOfficialCompletedScoreFromDatabase($gameId, $round, $courtIndex);
+            if (! ScoringService::isMatchTerminal($officialCompletedState['status'] ?? '') && ! empty($lockedDbScore['has_final_row'])) {
+                $rawFinalScore = $this->getOfficialCompletedScoreFromDatabase($session, $round, $courtIndex);
                 if ($rawFinalScore) {
                     $officialCompletedState = $rawFinalScore;
                 }
@@ -1152,107 +1156,78 @@ class ScoringController extends Controller
 
             // 1. Persistensi ke Database (tb_match, tb_match_participant, tb_score) secara ATOMIC terlebih dahulu
             try {
-                DB::transaction(function () use ($gameId, $round, $matchKey, $scorePayload, $newVersion, $eventId, $request, $action, $appliedBatchEventIds) {
-                    $session = SessionModel::with(['players', 'courts'])->find($gameId);
-                    if ($session) {
-                        $courtIndex = 0;
-                        if (preg_match('/court_(\d+)/', $matchKey, $cm)) {
-                            $courtIndex = max(0, ((int) $cm[1]) - 1);
-                        } elseif ($request->has('court')) {
-                            $courtIndex = max(0, $request->integer('court') - 1);
+                $savedMatch = DB::transaction(function () use ($session, $round, $courtIndex, $isMatchStarted, $scoredMatch, $scorePayload, $newVersion, $eventId, $action, $appliedBatchEventIds) {
+                    // Reuse atau create match & participants
+                    $match = ($isMatchStarted ? $scoredMatch : null) ?? ScoringService::ensureMatchAndParticipants($session, $round, $courtIndex);
+                    if ($match) {
+                        $finalStatus = $scorePayload['status'] ?? 'in_progress';
+                        $matchSummary = "Game Score {$scorePayload['games_a']} - {$scorePayload['games_b']}";
+                        $match->status_match = ($finalStatus === 'completed') ? 'Completed' : 'In Progress';
+                        $match->hasil_pertandingan = $matchSummary;
+                        $match->version = $newVersion;
+                        $match->last_event_id = $eventId;
+                        if ($finalStatus === 'completed' && ! empty($scorePayload['winner_team'])) {
+                            $match->winner_team = $scorePayload['winner_team'];
+                            $match->waktu_selesai = now();
+                        } elseif ($finalStatus !== 'completed') {
+                            // Undo bisa membuka lagi match selesai: pemenang lama tidak berlaku
+                            $match->winner_team = null;
                         }
+                        $match->save();
 
-                        // Reuse atau create match & participants
-                        $match = ScoringService::ensureMatchAndParticipants($session, $round, $courtIndex);
-                        if ($match) {
-                            $finalStatus = $scorePayload['status'] ?? 'in_progress';
-                            $matchSummary = "Game Score {$scorePayload['games_a']} - {$scorePayload['games_b']}";
-                            $match->status_match = ($finalStatus === 'completed') ? 'Completed' : 'In Progress';
-                            $match->hasil_pertandingan = $matchSummary;
-                            $match->version = $newVersion;
-                            $match->last_event_id = $eventId;
-                            if ($finalStatus === 'completed' && ! empty($scorePayload['winner_team'])) {
-                                $match->winner_team = $scorePayload['winner_team'];
-                                $match->waktu_selesai = now();
-                            } elseif ($finalStatus !== 'completed') {
-                                // Undo bisa membuka lagi match selesai: pemenang lama tidak berlaku
-                                $match->winner_team = null;
-                            }
-                            $match->save();
+                        // 1. Simpan / update baris aktif set di tb_score (agar score_id dan baris set terupdate)
+                        $setNumber = $scorePayload['set_number'] ?? 1;
+                        Score::updateOrCreate(
+                            [
+                                'match_id' => $match->match_id,
+                                'set_number' => $setNumber,
+                                // game_number 1 is the snapshot row; without it this can overwrite an EventLog row of the same set.
+                                'game_number' => 1,
+                            ],
+                            [
+                                'point_score_a' => (string) ($scorePayload['point_display_a'] ?? '0'),
+                                'point_score_b' => (string) ($scorePayload['point_display_b'] ?? '0'),
+                                'game_score_a' => (int) ($scorePayload['games_a'] ?? 0),
+                                'game_score_b' => (int) ($scorePayload['games_b'] ?? 0),
+                                'set_score_a' => (int) ($scorePayload['sets_a'] ?? 0),
+                                'set_score_b' => (int) ($scorePayload['sets_b'] ?? 0),
+                                'score_side_a' => (int) ($scorePayload['games_a'] ?? 0),
+                                'score_side_b' => (int) ($scorePayload['games_b'] ?? 0),
+                                'scoring_system' => (string) ($scorePayload['scoring_type'] ?? 'total_of_sets'),
+                                'status_score' => ($finalStatus === 'completed') ? 'Final' : 'In Progress',
+                                'version' => $newVersion,
+                                'last_event_id' => $eventId,
+                            ]
+                        );
 
-                            // 1. Simpan / update baris aktif set di tb_score (agar score_id dan baris set terupdate)
-                            $setNumber = $scorePayload['set_number'] ?? 1;
-                            Score::updateOrCreate(
-                                [
-                                    'match_id' => $match->match_id,
-                                    'set_number' => $setNumber,
-                                    // game_number 1 is the snapshot row; without it this can overwrite an EventLog row of the same set.
-                                    'game_number' => 1,
-                                ],
-                                [
-                                    'point_score_a' => (string) ($scorePayload['point_display_a'] ?? '0'),
-                                    'point_score_b' => (string) ($scorePayload['point_display_b'] ?? '0'),
-                                    'game_score_a' => (int) ($scorePayload['games_a'] ?? 0),
-                                    'game_score_b' => (int) ($scorePayload['games_b'] ?? 0),
-                                    'set_score_a' => (int) ($scorePayload['sets_a'] ?? 0),
-                                    'set_score_b' => (int) ($scorePayload['sets_b'] ?? 0),
-                                    'score_side_a' => (int) ($scorePayload['games_a'] ?? 0),
-                                    'score_side_b' => (int) ($scorePayload['games_b'] ?? 0),
-                                    'scoring_system' => (string) ($scorePayload['scoring_type'] ?? 'total_of_sets'),
-                                    'status_score' => ($finalStatus === 'completed') ? 'Final' : 'In Progress',
-                                    'version' => $newVersion,
-                                    'last_event_id' => $eventId,
-                                ]
-                            );
-
-                            // 2. Simpan entri event log agar identitas event_id persisten tidak hilang saat cache dingin
-                            if (! empty($eventId)) {
-                                Score::create([
-                                    'match_id' => $match->match_id,
-                                    'set_number' => $setNumber,
-                                    'game_number' => $newVersion + 1000,
-                                    'point_score_a' => (string) ($scorePayload['point_display_a'] ?? '0'),
-                                    'point_score_b' => (string) ($scorePayload['point_display_b'] ?? '0'),
-                                    'game_score_a' => (int) ($scorePayload['games_a'] ?? 0),
-                                    'game_score_b' => (int) ($scorePayload['games_b'] ?? 0),
-                                    'set_score_a' => (int) ($scorePayload['sets_a'] ?? 0),
-                                    'set_score_b' => (int) ($scorePayload['sets_b'] ?? 0),
-                                    'score_side_a' => (int) ($scorePayload['games_a'] ?? 0),
-                                    'score_side_b' => (int) ($scorePayload['games_b'] ?? 0),
-                                    'scoring_system' => (string) ($scorePayload['scoring_type'] ?? 'total_of_sets'),
-                                    'status_score' => 'EventLog',
-                                    'version' => $newVersion,
-                                    'last_event_id' => $eventId,
-                                ]);
-                            }
-
-                            if ($action === 'batch_events' && ! empty($appliedBatchEventIds)) {
-                                foreach ($appliedBatchEventIds as $bevId) {
-                                    if ($bevId !== $eventId) {
-                                        Score::create([
-                                            'match_id' => $match->match_id,
-                                            'set_number' => $setNumber,
-                                            'game_number' => $newVersion + 1000,
-                                            'point_score_a' => (string) ($scorePayload['point_display_a'] ?? '0'),
-                                            'point_score_b' => (string) ($scorePayload['point_display_b'] ?? '0'),
-                                            'game_score_a' => (int) ($scorePayload['games_a'] ?? 0),
-                                            'game_score_b' => (int) ($scorePayload['games_b'] ?? 0),
-                                            'set_score_a' => (int) ($scorePayload['sets_a'] ?? 0),
-                                            'set_score_b' => (int) ($scorePayload['sets_b'] ?? 0),
-                                            'score_side_a' => (int) ($scorePayload['games_a'] ?? 0),
-                                            'score_side_b' => (int) ($scorePayload['games_b'] ?? 0),
-                                            'scoring_system' => (string) ($scorePayload['scoring_type'] ?? 'total_of_sets'),
-                                            'status_score' => 'EventLog',
-                                            'version' => $newVersion,
-                                            'last_event_id' => $bevId,
-                                        ]);
-                                    }
-                                }
-                            }
-
+                        // 2. Simpan entri event log agar identitas event_id persisten tidak hilang saat cache dingin
+                        $loggedEventIds = array_filter([$eventId, ...($action === 'batch_events' ? $appliedBatchEventIds : [])]);
+                        if ($loggedEventIds) {
+                            Score::insert(array_map(fn (string $loggedEventId) => [
+                                'match_id' => $match->match_id,
+                                'set_number' => $setNumber,
+                                'game_number' => $newVersion + 1000,
+                                'point_score_a' => (string) ($scorePayload['point_display_a'] ?? '0'),
+                                'point_score_b' => (string) ($scorePayload['point_display_b'] ?? '0'),
+                                'game_score_a' => (int) ($scorePayload['games_a'] ?? 0),
+                                'game_score_b' => (int) ($scorePayload['games_b'] ?? 0),
+                                'set_score_a' => (int) ($scorePayload['sets_a'] ?? 0),
+                                'set_score_b' => (int) ($scorePayload['sets_b'] ?? 0),
+                                'score_side_a' => (int) ($scorePayload['games_a'] ?? 0),
+                                'score_side_b' => (int) ($scorePayload['games_b'] ?? 0),
+                                'scoring_system' => (string) ($scorePayload['scoring_type'] ?? 'total_of_sets'),
+                                'status_score' => 'EventLog',
+                                'version' => $newVersion,
+                                'last_event_id' => $loggedEventId,
+                                'created_at' => now(),
+                                'updated_at' => now(),
+                            ], array_values(array_unique($loggedEventIds))));
                         }
                     }
+
+                    return $match;
                 });
+                $scorePayload['match_id'] = $savedMatch?->match_id;
                 $tDbDone = microtime(true);
                 $dbMs = round(($tDbDone - $tLockAcquired) * 1000, 2);
             } catch (\Throwable $e) {
@@ -3547,9 +3522,13 @@ class ScoringController extends Controller
         return $isHostRole && (int) $user->user_id === (int) $session->host_user_id;
     }
 
+    /**
+     * @param  SessionModel|int|string  $id
+     */
     private function getGameData($id = 1)
     {
-        $dbSession = SessionModel::with(['sport', 'venue', 'courts', 'players.user', 'host'])->findOrFail((int) $id);
+        $dbSession = ($id instanceof SessionModel ? $id : SessionModel::findOrFail((int) $id))
+            ->loadMissing(['sport', 'venue', 'courts', 'players.user', 'host']);
 
         if ($dbSession) {
             $participants = $dbSession->players->map(function ($p) {
@@ -3570,8 +3549,7 @@ class ScoringController extends Controller
 
             $format = $this->isHostForSession($dbSession) ? strtolower(request('format', '')) : '';
             if (empty($format)) {
-                $dbDrawing = Drawing::where('session_id', $dbSession->session_id)->with('matchFormat')->first();
-                $format = strtolower($dbDrawing->matchFormat->nama_format ?? 'americano');
+                $format = strtolower(ScoringService::resolveSessionFormatName($dbSession));
             }
             $courtCount = max(1, $dbSession->courts->count());
 
@@ -3598,7 +3576,9 @@ class ScoringController extends Controller
                     }
                 }
             }
-            if (! empty(ScoringService::getPausedPlayerIds($dbSession)) || ! empty(ScoringService::getWithdrawnPlayerIds($dbSession))) {
+            $pausedIds = ScoringService::getPausedPlayerIds($dbSession);
+            $withdrawnIds = ScoringService::getWithdrawnPlayerIds($dbSession);
+            if (! empty($pausedIds) || ! empty($withdrawnIds)) {
                 $isLocked = true;
             }
 
@@ -3720,8 +3700,6 @@ class ScoringController extends Controller
                     } catch (\Throwable $e) {
                     }
 
-                    $withdrawnIds = ScoringService::getWithdrawnPlayerIds($dbSession);
-                    $pausedIds = ScoringService::getPausedPlayerIds($dbSession);
                     $adjusted = ScoringService::adjustFutureScheduleCore($dbSession, $withdrawnIds, $pausedIds, $effectiveRound);
                     $cachedSchedule = Cache::get("drawing.schedule_{$dbSession->session_id}");
                     $rounds = $cachedSchedule['rounds'] ?? ($adjusted['rounds'] ?? []);
@@ -3785,8 +3763,6 @@ class ScoringController extends Controller
             $rounds = $normalizedRounds;
 
             $isSingle = strtolower($sessionJenisPermainan ?? '') === 'single';
-            $pausedIds = ScoringService::getPausedPlayerIds($dbSession);
-            $withdrawnIds = ScoringService::getWithdrawnPlayerIds($dbSession);
             if (! $hasScheduleAdjusted && empty($pausedIds) && empty($withdrawnIds) && $isSingle && count($participants) === 4 && $courtCount === 1) {
                 $cacheKey = "scoring.game_{$dbSession->session_id}";
                 $savedScores = Cache::get($cacheKey, []);
@@ -3959,9 +3935,9 @@ class ScoringController extends Controller
     }
 
     /**
-     * Determine which scoring rounds are unlocked in sequence.
+     * Determine which scoring rounds are unlocked in sequence, up to $untilRound when given.
      */
-    private function getRoundAccess(array $game, array $scoringSystem, array $savedScores): array
+    private function getRoundAccess(array $game, array $scoringSystem, array $savedScores, ?string $untilRound = null): array
     {
         $drawingRounds = ! empty($game['drawing']) ? array_keys($game['drawing']) : [];
         if (empty($drawingRounds) && ! empty($game['id'])) {
@@ -4002,6 +3978,9 @@ class ScoringController extends Controller
 
         foreach ($roundKeys as $roundKey) {
             $roundAccess[$roundKey] = $previousRoundCompleted;
+            if ($roundKey === $untilRound) {
+                break;
+            }
             if (! $previousRoundCompleted) {
                 continue;
             }
@@ -4077,24 +4056,29 @@ class ScoringController extends Controller
 
     /**
      * Ambil skor dari database (tb_match & tb_score) untuk round & court tertentu.
+     *
+     * @param  SessionModel|int  $session
+     * @param  GameMatch|null  $match  Match yang sudah diketahui, agar tidak dicari ulang dari round & court
      */
-    protected function getScoreFromDatabase($gameId, $round, $courtIndex = 0, bool $throwOnFailure = false)
+    protected function getScoreFromDatabase($session, $round, $courtIndex = 0, bool $throwOnFailure = false, ?GameMatch $match = null)
     {
         try {
-            $session = SessionModel::with('courts')->find((int) $gameId);
-            $drawing = $session ? ScoringService::getAuthoritativeDrawing($session) : null;
-            if (! $drawing) {
-                return null;
+            $session = $session instanceof SessionModel ? $session : SessionModel::with('courts')->find((int) $session);
+            if (! $match) {
+                $drawing = $session ? ScoringService::getAuthoritativeDrawing($session) : null;
+                if (! $drawing) {
+                    return null;
+                }
+
+                $courtCount = ScoringService::matchSlotsPerRound($session);
+                preg_match('/(\d+)/', $round, $rMatch);
+                $rNum = isset($rMatch[1]) ? (int) $rMatch[1] : 1;
+                $nomorMatch = ($rNum - 1) * $courtCount + ($courtIndex + 1);
+
+                $match = GameMatch::where('drawing_id', $drawing->drawing_id)
+                    ->where('nomor_match', $nomorMatch)
+                    ->first();
             }
-
-            $courtCount = $session ? ScoringService::matchSlotsPerRound($session) : 1;
-            preg_match('/(\d+)/', $round, $rMatch);
-            $rNum = isset($rMatch[1]) ? (int) $rMatch[1] : 1;
-            $nomorMatch = ($rNum - 1) * $courtCount + ($courtIndex + 1);
-
-            $match = GameMatch::where('drawing_id', $drawing->drawing_id)
-                ->where('nomor_match', $nomorMatch)
-                ->first();
 
             if (! $match) {
                 return null;
@@ -4214,6 +4198,7 @@ class ScoringController extends Controller
                 'player_notes' => ! empty($match->player_notes) ? (is_array($match->player_notes) ? $match->player_notes : json_decode($match->player_notes, true)) : [],
                 'last_event_id' => (string) ($lastScore->last_event_id ?? ($match->last_event_id ?? '')),
                 'persistent_event_ids' => $persistentEventIds,
+                'has_final_row' => $activeScores->contains(fn ($sc) => in_array(strtolower((string) $sc->status_score), ['final', 'completed'], true)),
             ];
         } catch (\Throwable $e) {
             Log::warning('Failed to get score from database: '.$e->getMessage());
@@ -4225,14 +4210,18 @@ class ScoringController extends Controller
         }
     }
 
-    protected function getOfficialCompletedScoreFromDatabase($gameId, $round, $courtIndex = 0): ?array
+    /**
+     * @param  SessionModel|int  $session
+     */
+    protected function getOfficialCompletedScoreFromDatabase($session, $round, $courtIndex = 0): ?array
     {
-        $drawing = DB::table('tb_drawing')->where('session_id', (int) $gameId)->first();
+        $sessionId = $session instanceof SessionModel ? $session->session_id : (int) $session;
+        $drawing = DB::table('tb_drawing')->where('session_id', $sessionId)->first();
         if (! $drawing) {
             return null;
         }
 
-        $session = SessionModel::with('courts')->find((int) $gameId);
+        $session = $session instanceof SessionModel ? $session : SessionModel::with('courts')->find($sessionId);
         $courtCount = $session ? ScoringService::matchSlotsPerRound($session) : 1;
         preg_match('/(\d+)/', $round, $rMatch);
         $rNum = isset($rMatch[1]) ? (int) $rMatch[1] : 1;
