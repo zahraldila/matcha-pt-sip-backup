@@ -2120,7 +2120,8 @@
             const baseVersionAuto = st.serverVersion || 0;
             const compEventId = 'evt_auto_' + CLIENT_ID + '_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
             
-            queueScoreSave(cIdx, 'completed', clientSeqAuto, tClickAuto, compEventId, 'auto_completion', (setWon === 'Team A' ? 'A' : (setWon === 'Team B' ? 'B' : null)), baseVersionAuto);
+            // The server adds one point to this team, so send who scored the last point, not who won the match
+            queueScoreSave(cIdx, 'completed', clientSeqAuto, tClickAuto, compEventId, 'auto_completion', teamWon, baseVersionAuto);
         }
     }
 
