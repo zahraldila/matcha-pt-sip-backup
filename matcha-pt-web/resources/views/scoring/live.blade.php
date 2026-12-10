@@ -2865,7 +2865,9 @@
                     || Number(payload.idx_a ?? 0) !== Number(st.idxA || 0)
                     || Number(payload.idx_b ?? 0) !== Number(st.idxB || 0)
                     // Skor sama tetapi server sudah selesai/dihentikan: layar basi masih "Sedang Berlangsung"
-                    || (['completed', 'stopped'].includes(payload.status) && !st.matchDone));
+                    || (['completed', 'stopped'].includes(payload.status) && !st.matchDone)
+                    // Kebalikannya: layar masih terkunci padahal skor final sudah diurungkan di server
+                    || (payload.status === 'in_progress' && st.matchDone));
 
             // Jika payload berasal dari perangkat Host ini sendiri atau versinya <= versi aksi lokal Host:
             // Cukup update serverVersion di background. DILARANG memanggil applyServerScore selama ada aksi lokal agar poin tidak rollback!
@@ -3114,6 +3116,10 @@
             if (res.ok) {
                 const data = await res.json();
                 const incomingVer = Number(data.version || 0);
+                // Sebelum semua return di bawah: tanpa ini polling telat berisi skor sebelum final dianggap lebih baru
+                if (incomingVer > (st.serverVersion || 0)) {
+                    st.serverVersion = incomingVer;
+                }
 
                 // 1. Cek penolakan stale / duplicate / already completed (Requirement 1 & 7)
                 if (data.stale_ignored || data.duplicate || data.already_completed || data.saved?.status === 'completed') {
@@ -3163,9 +3169,6 @@
                     }
                 }
                 
-                if (incomingVer > (st.serverVersion || 0)) {
-                    st.serverVersion = incomingVer;
-                }
                 if (incomingVer > (st.localVersion || 0)) {
                     st.localVersion = incomingVer;
                 }
@@ -4243,6 +4246,8 @@
             st.winnerTeam = null;
             st.completionSavePending = false;
             st.completionSaveSucceeded = true;
+            // Polling telat dari sebelum penghentian tidak boleh membuka kembali match ini
+            st.serverVersion = Math.max(st.serverVersion || 0, Number(resData.saved?.version || 0));
             syncSessionPlayerStatusFromStop(resData.saved || resData);
 
             const isTargetStillActive = currentStoppingTarget &&

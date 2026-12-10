@@ -556,6 +556,33 @@ class ScoringAuditRegressionTest extends TestCase
         $this->assertArrayNotHasKey('round_2_court_1', Cache::get("scoring.game_{$session->session_id}", []));
     }
 
+    public function test_score_polling_during_an_undo_of_the_final_point_reports_the_match_as_running(): void
+    {
+        [$session, $host] = $this->createSession(4, 1, 'Total 21 Points');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        $this->postPoints($host, $session, 'round_1', 1, 1, [...array_fill(0, 11, 'A'), ...array_fill(0, 10, 'B')])
+            ->assertJson(['status' => 'completed']);
+        // The undo commits after the poll has read the match but before it reads the scores
+        $undone = false;
+        DB::listen(function ($query) use (&$undone): void {
+            if ($undone || ! str_starts_with($query->sql, 'select * from "tb_match"') || ! str_contains($query->sql, '"nomor_match" = ?')) {
+                return;
+            }
+            $undone = true;
+            $version = DB::table('tb_match')->where('nomor_match', 1)->value('version') + 1;
+            DB::table('tb_match')->where('nomor_match', 1)->update(['status_match' => 'In Progress', 'winner_team' => null, 'version' => $version]);
+            DB::table('tb_score')->where('status_score', 'Final')->update(['status_score' => 'In Progress', 'game_score_b' => 9, 'version' => $version]);
+        });
+        $poll = fn () => $this->getJson(route('scoring.get-score', ['gameId' => $session->session_id, 'round' => 'round_1', 'match_key' => 'round_1']));
+
+        $duringUndo = $poll();
+        $fromCache = $poll();
+
+        $this->assertTrue($undone);
+        $duringUndo->assertOk()->assertJson(['games_a' => 11, 'games_b' => 9, 'status' => 'in_progress', 'winner_team' => null]);
+        $fromCache->assertOk()->assertJson(['games_a' => 11, 'games_b' => 9, 'status' => 'in_progress', 'winner_team' => null]);
+    }
+
     public function test_host_arranges_the_lineup_of_the_unstarted_round_of_a_free_draw(): void
     {
         [$session, $host, $players] = $this->createSession(5, 1, 'Total 21 Points', 'Undian Bebas');

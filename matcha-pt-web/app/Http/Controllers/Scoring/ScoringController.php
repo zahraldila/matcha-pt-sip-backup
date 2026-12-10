@@ -4089,6 +4089,10 @@ class ScoringController extends Controller
                 ->orderBy('version', 'desc')
                 ->orderBy('score_id', 'desc')
                 ->get();
+            // A save committed between the two reads: the old status and winner do not belong to the newer score
+            if ((int) $scores->max('version') > (int) $match->version) {
+                $match = $match->fresh() ?? $match;
+            }
 
             $activeScores = $scores->filter(fn ($sc) => strtolower((string) ($sc->status_score ?? '')) !== 'eventlog');
             $isCompleted = strtolower((string) ($match->status_match ?? '')) === 'completed';
