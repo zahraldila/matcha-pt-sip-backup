@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
@@ -373,6 +374,60 @@ class ScoringAuditRegressionTest extends TestCase
         }
     }
 
+    #[DataProvider('walkoverFinishCases')]
+    public function test_session_whose_last_match_ended_by_walkover_can_be_finished(string $scoringSystem, int $lastRound, int $gamesA, bool $cacheExpired): void
+    {
+        [$session, $host] = $this->createSession(4, 1, $scoringSystem);
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        for ($round = 1; $round <= $lastRound; $round++) {
+            if ($round > 1) {
+                $this->advanceRound($session, $host, $round - 1);
+            }
+            $this->postWalkover($host, $session, $round, $gamesA)->assertJson(['status' => 'completed', 'winner_team' => 'Team B']);
+        }
+        if ($cacheExpired) {
+            Cache::forget("scoring.game_{$session->session_id}");
+        }
+
+        // Same fields the live console form sends: sets are recomputed from games, so they favour the leading team
+        $this->actingAs($host)->post(route('scoring.finish'), [
+            'game_id' => $session->session_id, 'round' => "round_{$lastRound}", 'match_key' => "round_{$lastRound}", 'status' => 'completed', 'is_stopped' => '0',
+            'score_a' => $gamesA, 'score_b' => 0, 'sets_a' => $gamesA, 'sets_b' => 0, 'games_a' => $gamesA, 'games_b' => 0,
+            'set_history' => json_encode([['set' => 1, 'score_a' => $gamesA, 'score_b' => 0]]), 'winner_team' => 'Team B',
+        ])->assertSessionHasNoErrors()->assertRedirect(route('scoring.recap', $session->session_id));
+
+        $this->assertSame('Finished', $session->fresh()->status_session);
+        $this->assertDatabaseHas('tb_match', [
+            'nomor_match' => $lastRound, 'status_match' => 'Completed', 'winner_team' => 'Team B', 'hasil_pertandingan' => "Walkover ({$gamesA} - 0)",
+        ]);
+        $recap = $this->actingAs($host)->get(route('scoring.recap', $session->session_id))->assertOk();
+        $expectedWins = array_fill_keys(['P1', 'P2', 'P3', 'P4'], 0);
+        $badges = $this->winBadgeTeams($recap);
+        $this->assertCount($lastRound, $badges);
+        foreach (array_values($this->scheduledRounds($session)) as $index => $round) {
+            $winners = $round['matches'][0]['team_b_names'];
+            $this->assertEqualsCanonicalizing($winners, explode(' & ', $badges[$index]));
+            foreach ($winners as $name) {
+                $expectedWins[$name]++;
+            }
+        }
+        $this->assertEquals($expectedWins, collect($recap->viewData('rankedPlayers'))->pluck('wins', 'name')->all());
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: int, 2: int, 3: bool}>
+     */
+    public static function walkoverFinishCases(): array
+    {
+        return [
+            'loser leads on points' => ['Total 21 Points', 1, 1, false],
+            'loser leads on games' => ['Standard 2', 1, 1, false],
+            'loser leads in a set' => ['Total of 3', 3, 1, false],
+            'no game played' => ['Standard 2', 1, 0, false],
+            'score cache expired' => ['Total of 3', 3, 1, true],
+        ];
+    }
+
     public function test_score_polling_with_a_mismatched_round_does_not_copy_scores_into_another_match(): void
     {
         [$session, $host] = $this->createSession(8, 2, 'Total 21 Points');
@@ -499,6 +554,28 @@ class ScoringAuditRegressionTest extends TestCase
         }
 
         return $restCounts;
+    }
+
+    /** Post the batch the live console sends when the host gives Team B a walkover. */
+    private function postWalkover(User $host, SessionModel $session, int $round, int $gamesA): TestResponse
+    {
+        return $this->actingAs($host)->postJson(route('scoring.update-score'), [
+            'game_id' => $session->session_id, 'round' => "round_{$round}", 'match_key' => "round_{$round}", 'court' => 1,
+            'action' => 'batch_events', 'client_id' => 'regression', 'client_seq' => 2, 'is_walkover' => true,
+            'events' => [['action' => 'walkover', 'team' => 'B', 'status' => 'completed', 'games_a' => $gamesA, 'games_b' => 0, 'event_id' => uniqid('wo', true)]],
+        ])->assertOk();
+    }
+
+    /**
+     * Teams carrying the WIN badge in the recap match history.
+     *
+     * @return array<int, string>
+     */
+    private function winBadgeTeams(TestResponse $recap): array
+    {
+        preg_match_all('/>([^<>]+)<\/span>\s*<span[^>]*>WIN<\/span>/', $recap->getContent(), $badges);
+
+        return array_map(fn (string $names) => html_entity_decode($names), $badges[1]);
     }
 
     /** Post one batch of add_point events like the live console does. */

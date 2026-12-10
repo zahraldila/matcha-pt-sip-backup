@@ -2649,7 +2649,26 @@ class ScoringController extends Controller
                 'score' => 'Ronde sebelumnya belum selesai.',
             ]);
         }
+        $courtIndex = 0;
+        if (preg_match('/court_(\d+)/', $matchKey, $cm)) {
+            $courtIndex = max(0, ((int) $cm[1]) - 1);
+        } elseif ($request->has('court')) {
+            $courtIndex = max(0, $request->integer('court') - 1);
+        }
+
         $prev = $scores[$matchKey] ?? ($scores[$round] ?? []);
+        if (! ScoringService::isMatchTerminal($prev['status'] ?? '')) {
+            $dbScore = $this->getScoreFromDatabase($gameId, $round, $courtIndex);
+            if ($dbScore && ScoringService::isMatchTerminal($dbScore['status'])) {
+                $prev = $dbScore;
+            }
+        }
+
+        // Hasil yang sudah tercatat selesai adalah resmi; skor & set hitungan ulang dari klien diabaikan.
+        $isRecorded = ($prev['status'] ?? '') === 'completed';
+        if ($isRecorded) {
+            $request->replace($request->only(['game_id', 'round', 'match_key', 'court']));
+        }
 
         $scoreA = $request->integer('score_a', $prev['score_a'] ?? 0);
         $scoreB = $request->integer('score_b', $prev['score_b'] ?? 0);
@@ -2658,7 +2677,9 @@ class ScoringController extends Controller
         $gamesA = $request->integer('games_a', $prev['games_a'] ?? 0);
         $gamesB = $request->integer('games_b', $prev['games_b'] ?? 0);
         $winnerTeam = $request->input('winner_team', $prev['winner_team'] ?? null);
-        $isWalkover = $request->boolean('is_walkover', false);
+        // Skor tercatat selesai tanpa memenuhi syarat sistem skor hanya mungkin dari walkover.
+        $isWalkover = $request->boolean('is_walkover', false)
+            || ($isRecorded && ! ScoringService::isMatchCompleted($gamesA, $gamesB, $system));
         $isStopped = ($prev['status'] ?? '') === 'stopped'
             || $request->input('status') === 'stopped'
             || $request->boolean('is_stopped', false);
@@ -2731,6 +2752,11 @@ class ScoringController extends Controller
             }
         }
 
+        if ($isWalkover) {
+            // Klasemen membaca pemenang dari set lebih dulu; skor game walkover bisa dipimpin tim yang kalah.
+            [$setsA, $setsB] = $winnerTeam === 'Team B' ? [0, 1] : [1, 0];
+        }
+
         // 1. Simpan skor final ke Cache (shared)
         $prevVersion = (int) ($scores[$matchKey]['version'] ?? 0);
         $newVersion = $prevVersion + 1;
@@ -2786,13 +2812,6 @@ class ScoringController extends Controller
                 // Update status session
                 $session->status_session = 'Finished';
                 $session->save();
-
-                $courtIndex = 0;
-                if (preg_match('/court_(\d+)/', $matchKey, $cm)) {
-                    $courtIndex = max(0, ((int) $cm[1]) - 1);
-                } elseif ($request->has('court')) {
-                    $courtIndex = max(0, $request->integer('court') - 1);
-                }
 
                 $matchSummary = $system['is_sets']
                     ? "Set Score {$setsA} - {$setsB}"

@@ -202,7 +202,8 @@
                     $sb = (int) ($mScore['sets_b'] ?? 0);
                     $ga = (int) ($mPrimaryScoreA);
                     $gb = (int) ($mPrimaryScoreB);
-                    if ($isSets && ($sa !== $sb)) {
+                    // Set menyimpan pemenang resmi (sama dengan klasemen); walkover bisa dimenangkan tim yang skornya kalah
+                    if ($sa !== $sb) {
                         $mWinner = $sa > $sb ? 'Team A' : 'Team B';
                     } elseif ($ga !== $gb) {
                         $mWinner = $ga > $gb ? 'Team A' : 'Team B';
