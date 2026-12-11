@@ -524,6 +524,28 @@ class ScoringAuditRegressionTest extends TestCase
         $this->assertLessThanOrEqual(18, count($queries), implode("\n", array_column($queries, 'query')));
     }
 
+    public function test_opening_the_recap_loads_the_matches_once_for_all_players(): void
+    {
+        [$session, $host, $players] = $this->createSession(8, 2, 'Total 21 Points');
+        $this->actingAs($host)->getJson(route('games.drawing', ['id' => $session->session_id, 'json' => 1]))->assertOk();
+        $this->postPoints($host, $session, 'round_1', 1, 2, array_fill(0, 21, 'A'))->assertJson(['status' => 'completed']);
+        DB::table('tb_match')->where('nomor_match', 1)->update(['waktu_mulai' => '2026-12-10 08:00:00', 'waktu_selesai' => '2026-12-10 08:25:00']);
+        $playedIds = DB::table('tb_match_participant')->where('match_id', DB::table('tb_match')->where('nomor_match', 1)->value('match_id'))->pluck('player_id')->all();
+
+        DB::enableQueryLog();
+        $response = $this->get(route('scoring.recap', $session->session_id));
+        $queries = DB::getQueryLog();
+        DB::disableQueryLog();
+
+        $durations = [];
+        foreach ($players as $player) {
+            $durations[$player->nama] = in_array($player->player_id, $playedIds) ? '25m' : '0m';
+        }
+        $response->assertOk()->assertViewHas('storyPlayerStats', fn (array $stats) => collect($stats)->map(fn (array $card) => $card['duration_played'])->sortKeys()->all() === $durations);
+        // Each query is a round trip to a remote database: this page used to take two more of them per player
+        $this->assertLessThanOrEqual(20, count($queries), implode("\n", array_column($queries, 'query')));
+    }
+
     public function test_running_match_stopped_in_the_database_refuses_more_points(): void
     {
         [$session, $host] = $this->createSession(4, 1, 'Total 16 Points');

@@ -18,6 +18,7 @@ use App\Services\SchemaCache;
 use App\Services\Scoring\ScoringService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -2979,8 +2980,16 @@ class ScoringController extends Controller
      */
     public function recap($id = 1)
     {
-        $game = $this->getGameData($id);
-        $game['drawing'] = $this->resolveActualMatchHistory((int) $id, $game['drawing'] ?? []);
+        $session = SessionModel::findOrFail((int) $id);
+        $game = $this->getGameData($session);
+
+        // Tiap query = satu perjalanan ke database jauh: muat semua match sesi sekali, dipakai seluruh perhitungan recap
+        $drawingRecord = $session->drawings->first();
+        $matches = $drawingRecord
+            ? $drawingRecord->matches()->with(['participants.player', 'scores'])->orderBy('nomor_match')->get()
+            : collect();
+
+        $game['drawing'] = $this->resolveActualMatchHistory($session, $matches, $game['drawing'] ?? []);
         $scoringSystem = ScoringService::detectScoringSystem($game['scoring_system'] ?? '');
 
         // Ambil skor tersimpan dari Cache (shared)
@@ -2990,11 +2999,8 @@ class ScoringController extends Controller
         // Lengkapi skor dari database agar ronde yang tidak ada/stale tetap terbaca.
         // Jangan ditulis balik ke cache: recap bisa dibuka siapa saja saat sesi masih berjalan.
         try {
-            $drawingRecord = Drawing::where('session_id', $game['id'])->first();
-            if ($drawingRecord) {
-                $matches = GameMatch::with('scores')->where('drawing_id', $drawingRecord->drawing_id)->get();
-                $session = SessionModel::with('courts')->find($game['id']);
-                $courtCount = $session ? ScoringService::matchSlotsPerRound($session) : 1;
+            if ($matches->isNotEmpty()) {
+                $courtCount = ScoringService::matchSlotsPerRound($session);
 
                 foreach ($matches as $match) {
                     $roundNumber = intdiv(max(0, (int) $match->nomor_match - 1), $courtCount) + 1;
@@ -3097,17 +3103,10 @@ class ScoringController extends Controller
         }
 
         // Cek status sesi dari database & jumlah match selesai
-        $sessionModel = SessionModel::find($game['id']);
-        $sessionStatus = strtolower($sessionModel->status_session ?? '');
+        $sessionStatus = strtolower($session->status_session ?? '');
 
-        $totalMatchesCount = 0;
-        $completedMatchesCount = 0;
-        $drawingRecord = Drawing::where('session_id', $game['id'])->first();
-        if ($drawingRecord) {
-            $dbMatches = GameMatch::where('drawing_id', $drawingRecord->drawing_id)->get();
-            $totalMatchesCount = $dbMatches->count();
-            $completedMatchesCount = $dbMatches->whereIn('status_match', ['Completed', 'Stopped'])->count();
-        }
+        $totalMatchesCount = $matches->count();
+        $completedMatchesCount = $matches->whereIn('status_match', ['Completed', 'Stopped'])->count();
 
         // Cek apakah ada skor yang selesai dicatat
         $hasScores = $completedMatchesCount > 0;
@@ -3170,10 +3169,11 @@ class ScoringController extends Controller
         }
 
         // Data statistik pemain berdasarkan hasil pertandingan yang tersimpan.
-        $playerRecap = $this->buildPlayerRecap($game, $rankedPlayers);
+        $completedMatches = $matches->where('status_match', 'Completed');
+        $playerRecap = $this->buildPlayerRecap($game, $rankedPlayers, null, $completedMatches);
         $storyPlayerStats = [];
         foreach ($rankedPlayers as $rankedPlayer) {
-            $storyPlayerStats[$rankedPlayer['name']] = $this->buildPlayerRecap($game, $rankedPlayers, $rankedPlayer['name']);
+            $storyPlayerStats[$rankedPlayer['name']] = $this->buildPlayerRecap($game, $rankedPlayers, $rankedPlayer['name'], $completedMatches);
         }
 
         // Ambil data Kudos yang tersimpan permanen di database tb_kudos
@@ -3316,24 +3316,16 @@ class ScoringController extends Controller
         ]);
     }
 
-    private function resolveActualMatchHistory(int $sessionId, array $fallbackDrawing): array
+    /**
+     * @param  Collection<int, GameMatch>  $matches  Urut nomor_match, dengan participants.player
+     */
+    private function resolveActualMatchHistory(SessionModel $session, Collection $matches, array $fallbackDrawing): array
     {
-        $drawing = Drawing::where('session_id', $sessionId)->first();
-        if (! $drawing) {
-            return $fallbackDrawing;
-        }
-
-        $session = SessionModel::with('courts')->find($sessionId);
-        $courtCount = $session ? ScoringService::matchSlotsPerRound($session) : 1;
-
-        $matches = GameMatch::where('drawing_id', $drawing->drawing_id)
-            ->with(['participants.player', 'scores'])
-            ->orderBy('nomor_match')
-            ->get();
-
         if ($matches->isEmpty()) {
             return $fallbackDrawing;
         }
+
+        $courtCount = ScoringService::matchSlotsPerRound($session);
 
         $rounds = [];
         foreach ($matches as $match) {
@@ -3378,7 +3370,10 @@ class ScoringController extends Controller
         return $rounds ?: $fallbackDrawing;
     }
 
-    private function buildPlayerRecap(array $game, array $rankedPlayers, ?string $requestedPlayerName = null): ?array
+    /**
+     * @param  iterable<GameMatch>  $completedMatches  Dengan participants.player, untuk durasi bermain
+     */
+    private function buildPlayerRecap(array $game, array $rankedPlayers, ?string $requestedPlayerName = null, iterable $completedMatches = []): ?array
     {
         $playerName = null;
         $participant = null;
@@ -3467,30 +3462,22 @@ class ScoringController extends Controller
 
         $durationMinutes = 0;
         try {
-            $drawing = Drawing::where('session_id', $game['id'])->first();
-            if ($drawing) {
-                $matches = GameMatch::with('participants.player')
-                    ->where('drawing_id', $drawing->drawing_id)
-                    ->where('status_match', 'Completed')
-                    ->get();
+            $participantId = $participant['id'] ?? null;
+            foreach ($completedMatches as $match) {
+                $isParticipant = $participantId
+                    ? $match->participants->contains('player_id', (int) $participantId)
+                    : $match->participants->contains(function ($matchParticipant) use ($cleanPlayerName) {
+                        return ScoringService::cleanPlayerName($matchParticipant->player?->nama ?? '') === $cleanPlayerName;
+                    });
 
-                $participantId = $participant['id'] ?? null;
-                foreach ($matches as $match) {
-                    $isParticipant = $participantId
-                        ? $match->participants->contains('player_id', (int) $participantId)
-                        : $match->participants->contains(function ($matchParticipant) use ($cleanPlayerName) {
-                            return ScoringService::cleanPlayerName($matchParticipant->player?->nama ?? '') === $cleanPlayerName;
-                        });
+                if (! $isParticipant || ! $match->waktu_mulai || ! $match->waktu_selesai) {
+                    continue;
+                }
 
-                    if (! $isParticipant || ! $match->waktu_mulai || ! $match->waktu_selesai) {
-                        continue;
-                    }
-
-                    $startedAt = Carbon::parse($match->waktu_mulai);
-                    $finishedAt = Carbon::parse($match->waktu_selesai);
-                    if ($finishedAt->greaterThan($startedAt)) {
-                        $durationMinutes += $startedAt->diffInMinutes($finishedAt);
-                    }
+                $startedAt = Carbon::parse($match->waktu_mulai);
+                $finishedAt = Carbon::parse($match->waktu_selesai);
+                if ($finishedAt->greaterThan($startedAt)) {
+                    $durationMinutes += $startedAt->diffInMinutes($finishedAt);
                 }
             }
         } catch (\Throwable $e) {
